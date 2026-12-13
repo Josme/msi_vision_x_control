@@ -1,0 +1,9 @@
+# MSI MEG Z890 Vision X AI 2nd (MS-B921) 前置灯控 —— USB 1462:921b
+#
+# 该设备是 761 字节协议的新一代 Mystic Light（HID feature report 0x50=289、
+# 0x51=726、0xB0~0xB3=760），但当前 OpenRGB 尚未注册此 PID，也没有 MS-B921
+# 的板卡配置，因此默认不会被识别。
+#
+# 这里只做权限放行：让当前登录用户能打开对应 hidraw 节点。
+# 等 OpenRGB 支持该设备后（或使用自行编译的版本），无需再改系统权限。
+SUBSYSTEMS=="usb|hidraw", ATTRS{idVendor}=="1462", ATTRS{idProduct}=="921b", TAG+="uaccess", MODE="0660"

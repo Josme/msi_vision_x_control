@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "msi-control"
+version = "1.0.0"
+description = "MSI 机箱灯效（Mystic Light / OpenRGB）与副屏仪表盘的 GTK4 控制器"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = ["psutil>=5.9"]
+
+[project.scripts]
+msi-control = "msi_control.ui.app:main"
+
+[tool.setuptools]
+packages = ["msi_control", "msi_control.lighting", "msi_control.ui"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,57 @@
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+
+# 打包 / 构建产物
+build/
+dist/
+*.egg-info/
+*.egg
+.eggs/
+wheels/
+pip-wheel-metadata/
+
+# 虚拟环境
+.venv/
+venv/
+env/
+ENV/
+bin
+
+# ---- 测试 / 工具缓存 ----
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.coverage_html/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
+.hypothesis/
+
+# ---- 下载的第三方包（tools/fetch_openrgb.py 产物）----
+openrgb-debs/*.deb
+openrgb-debs/*.tar.*
+openrgb-debs/*.zip
+
+# ---- 运行时 / 本地状态 ----
+*.log
+*.bak
+*.tmp
+screenshots/
+*.png
+!docs/**/*.png
+!packaging/**/*.png
+
+# ---- 编辑器 / 系统 ----
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db

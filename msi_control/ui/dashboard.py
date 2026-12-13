@@ -1,0 +1,377 @@
+"""副屏全屏仪表盘。
+
+布局按 1080×1920 竖屏设计，但所有尺寸都相对于窗口分配，横屏/其它分辨率也能
+自适应。触摸：左右滑动切换页面，点击底部圆点也可切换。
+"""
+
+from __future__ import annotations
+
+import datetime
+import math
+
+import gi
+
+gi.require_version("Gdk", "4.0")
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+
+from ..config import Config  # noqa: E402
+from ..stats import Snapshot, StatsCollector  # noqa: E402
+from .widgets import RingGauge, Sparkline, StatTile  # noqa: E402
+
+WEEKDAYS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+
+
+def temp_color(temp: float | None, accent: str) -> str:
+    if temp is None:
+        return "#5b6b80"
+    if temp >= 85:
+        return "#ff4d5e"
+    if temp >= 70:
+        return "#ffb020"
+    if temp >= 55:
+        return "#ffd166"
+    return accent
+
+
+def format_rate(value: float) -> str:
+    if value >= 100:
+        return f"{value:.0f}"
+    if value >= 10:
+        return f"{value:.1f}"
+    return f"{value:.2f}"
+
+
+def format_uptime(seconds: float) -> str:
+    total = int(seconds)
+    days, rem = divmod(total, 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes = rem // 60
+    if days:
+        return f"{days}天 {hours}小时"
+    if hours:
+        return f"{hours}小时 {minutes}分"
+    return f"{minutes} 分钟"
+
+
+class DashboardWindow(Gtk.Window):
+    def __init__(
+        self,
+        app: Gtk.Application | None,
+        collector: StatsCollector,
+        cfg: Config,
+        monitor: Gdk.Monitor | None = None,
+        on_close=None,
+        fullscreen: bool = True,
+    ):
+        super().__init__(application=app)
+        self._collector = collector
+        self._cfg = cfg
+        self._on_close = on_close
+        self._accent = cfg.accent
+        self._timeout_id = 0
+
+        self.set_decorated(False)
+        self.set_title("MSI Control 副屏")
+        self.add_css_class("dashboard")
+        self.set_default_size(1080, 1920)
+
+        self._stack = Gtk.Stack()
+        self._stack.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
+        self._stack.set_transition_duration(240)
+        self._stack.set_vexpand(True)
+
+        self._build_overview()
+        self._build_trends()
+
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
+        root.add_css_class("dashboard-root")
+        root.set_margin_top(44)
+        root.set_margin_bottom(30)
+        root.set_margin_start(44)
+        root.set_margin_end(44)
+        root.append(self._stack)
+        root.append(self._build_footer())
+        self.set_child(root)
+
+        swipe = Gtk.GestureSwipe()
+        swipe.connect("swipe", self._on_swipe)
+        self.add_controller(swipe)
+
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", self._on_key)
+        self.add_controller(keys)
+
+        self.connect("close-request", self._on_close_request)
+
+        self._tick()
+        self._timeout_id = GLib.timeout_add(self._interval_ms(), self._tick)
+
+        self.present()
+        if not fullscreen:
+            return
+        if monitor is not None:
+            self.fullscreen_on_monitor(monitor)
+        else:
+            self.fullscreen()
+
+    # ------------------------------------------------------------ 构建
+    def _interval_ms(self) -> int:
+        return max(250, int(float(self._cfg.dashboard_interval) * 1000))
+
+    def _build_overview(self) -> None:
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=22)
+
+        # 时间 / 日期
+        header = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        self._time_label = Gtk.Label(label="--:--", xalign=0.0)
+        self._time_label.add_css_class("dash-time")
+        self._date_label = Gtk.Label(label="", xalign=0.0)
+        self._date_label.add_css_class("dash-date")
+        header.append(self._time_label)
+        header.append(self._date_label)
+        page.append(header)
+
+        # 大环：CPU 温度
+        self._cpu_ring = RingGauge(caption="CPU 温度", size="lg", color=self._accent, unit="°C")
+        self._cpu_ring.set_vexpand(True)
+        self._cpu_ring.set_hexpand(True)
+        page.append(self._cpu_ring)
+
+        # 两大瓷砖
+        self._cpu_tile = StatTile("CPU 负载", unit="%", accent=self._accent, with_bar=True)
+        self._ram_tile = StatTile("内存", unit="%", accent="#a78bfa", with_bar=True)
+        row1 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=18)
+        row1.set_homogeneous(True)
+        row1.append(self._cpu_tile)
+        row1.append(self._ram_tile)
+        page.append(row1)
+
+        # GPU
+        self._gpu_temp_tile = StatTile("显卡温度", unit="°C", accent="#4ade80", with_bar=True)
+        self._gpu_load_tile = StatTile("显卡负载", unit="%", accent="#4ade80", with_bar=True)
+        row2 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=18)
+        row2.set_homogeneous(True)
+        row2.append(self._gpu_temp_tile)
+        row2.append(self._gpu_load_tile)
+        page.append(row2)
+
+        # 网络 / 风扇
+        self._net_tile = StatTile("网络", unit="MB/s", accent="#38bdf8")
+        self._sys_tile = StatTile("风扇 / 功耗", unit="RPM", accent="#f472b6")
+        row3 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=18)
+        row3.set_homogeneous(True)
+        row3.append(self._net_tile)
+        row3.append(self._sys_tile)
+        page.append(row3)
+
+        self._stack.add_titled(page, "overview", "概览")
+
+    def _build_trends(self) -> None:
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=20)
+
+        title = Gtk.Label(label="趋势 · 最近 3 分钟", xalign=0.0)
+        title.add_css_class("dash-caption")
+        page.append(title)
+
+        self._trend_cpu = self._trend_card(page, "CPU 温度", "°C", "#ff8f6b")
+        self._trend_gpu = self._trend_card(page, "显卡负载", "%", "#4ade80")
+        self._trend_net = self._trend_card(page, "网络下行", "MB/s", "#38bdf8")
+
+        footer_tile = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=26)
+        footer_tile.add_css_class("dash-tile")
+        self._uptime_label = Gtk.Label(label="运行 --", xalign=0.0)
+        self._uptime_label.add_css_class("dash-caption")
+        self._proc_label = Gtk.Label(label="进程 --", xalign=0.0)
+        self._proc_label.add_css_class("dash-caption")
+        self._load_label = Gtk.Label(label="负载 --", xalign=0.0)
+        self._load_label.add_css_class("dash-caption")
+        footer_tile.append(self._uptime_label)
+        footer_tile.append(self._proc_label)
+        footer_tile.append(self._load_label)
+        page.append(footer_tile)
+
+        self._stack.add_titled(page, "trends", "趋势")
+
+    def _trend_card(self, page: Gtk.Box, title: str, unit: str, color: str) -> Sparkline:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.add_css_class("dash-tile")
+        box.set_vexpand(True)
+        head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        name = Gtk.Label(label=title, xalign=0.0)
+        name.add_css_class("dash-section")
+        name.set_hexpand(True)
+        unit_label = Gtk.Label(label=unit, xalign=1.0)
+        unit_label.add_css_class("dash-unit")
+        head.append(name)
+        head.append(unit_label)
+        chart = Sparkline(color=color, min_height=150)
+        chart.set_vexpand(True)
+        box.append(head)
+        box.append(chart)
+        page.append(box)
+        return chart
+
+    def _build_footer(self) -> Gtk.Widget:
+        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        footer.set_halign(Gtk.Align.CENTER)
+        self._dot_overview = Gtk.Label(label="●")
+        self._dot_overview.add_css_class("dash-dot-active")
+        self._dot_trends = Gtk.Label(label="○")
+        self._dot_trends.add_css_class("dash-dot")
+        footer.append(self._dot_overview)
+        footer.append(self._dot_trends)
+
+        click = Gtk.GestureClick()
+        click.connect("released", lambda *_a: self._cycle_page())
+        footer.add_controller(click)
+        return footer
+
+    # ------------------------------------------------------------ 交互
+    def _on_swipe(self, _gesture, vx: float, _vy: float) -> None:
+        if abs(vx) < 120:
+            return
+        names = ["overview", "trends"]
+        current = self._stack.get_visible_child_name() or "overview"
+        index = names.index(current) if current in names else 0
+        index = (index + (1 if vx < 0 else -1)) % len(names)
+        self._show_page(names[index])
+
+    def _cycle_page(self) -> None:
+        current = self._stack.get_visible_child_name() or "overview"
+        self._show_page("trends" if current == "overview" else "overview")
+
+    def _show_page(self, name: str) -> None:
+        self._stack.set_visible_child_name(name)
+        active = "dash-dot-active"
+        idle = "dash-dot"
+        overview = name == "overview"
+        self._dot_overview.set_css_classes([active if overview else idle])
+        self._dot_trends.set_css_classes([idle if overview else active])
+
+    def _on_key(self, _controller, keyval, _keycode, _state) -> bool:
+        if keyval == Gdk.KEY_Escape:
+            self.close()
+            return True
+        if keyval in (Gdk.KEY_Left, Gdk.KEY_Right):
+            self._cycle_page()
+            return True
+        return False
+
+    def _on_close_request(self, *_args) -> bool:
+        if self._timeout_id:
+            GLib.source_remove(self._timeout_id)
+            self._timeout_id = 0
+        if self._on_close is not None:
+            self._on_close()
+        return False
+
+    # ------------------------------------------------------------ 刷新
+    def _tick(self) -> bool:
+        now = datetime.datetime.now()
+        self._time_label.set_text(now.strftime("%H:%M"))
+        self._date_label.set_text(
+            f"{now.month} 月 {now.day} 日 · {WEEKDAYS[now.weekday()]}"
+        )
+
+        snapshot = self._collector.latest()
+        if snapshot is not None:
+            self._update_snapshot(snapshot)
+            self._update_trends(snapshot)
+        return True
+
+    def _update_snapshot(self, snap: Snapshot) -> None:
+        accent = self._accent
+        temp = snap.cpu_temp
+        self._cpu_ring.set_value(
+            f"{temp:.0f}" if temp is not None else "--",
+            (temp or 0.0) / 100.0,
+            color=temp_color(temp, accent),
+            unit="°C",
+            caption="CPU 温度",
+        )
+
+        self._cpu_tile.set_value(
+            f"{snap.cpu_util:.0f}",
+            "%",
+            sub=f"{snap.cpu_freq / 1000:.1f} GHz · 负载 {snap.load1:.1f}" if snap.cpu_freq else "",
+            fraction=snap.cpu_util / 100.0,
+            accent=accent,
+        )
+        self._ram_tile.set_value(
+            f"{snap.ram_percent:.0f}",
+            "%",
+            sub=f"{snap.ram_used:.1f} / {snap.ram_total:.1f} GB",
+            fraction=snap.ram_percent / 100.0,
+            accent="#a78bfa",
+        )
+
+        gpu = snap.gpu
+        if gpu is not None:
+            gtemp = gpu.temp
+            self._gpu_temp_tile.set_value(
+                f"{gtemp:.0f}" if gtemp is not None else "--",
+                "°C",
+                sub=gpu.name[:26] if gpu.name else "NVIDIA GPU",
+                fraction=(gtemp or 0.0) / 100.0,
+                accent=temp_color(gtemp, "#4ade80"),
+            )
+            self._gpu_load_tile.set_value(
+                f"{gpu.util:.0f}" if gpu.util is not None else "--",
+                "%",
+                sub=(
+                    f"显存 {gpu.mem_used / 1024:.1f} / {gpu.mem_total / 1024:.1f} GB"
+                    if gpu.mem_total
+                    else ""
+                ),
+                fraction=(gpu.util or 0.0) / 100.0,
+                accent="#4ade80",
+            )
+        else:
+            self._gpu_temp_tile.set_value("--", "°C", sub="未检测到 NVIDIA 显卡", fraction=0.0)
+            self._gpu_load_tile.set_value("--", "%", sub="", fraction=0.0)
+
+        self._net_tile.set_value(
+            format_rate(snap.net_down),
+            "MB/s",
+            sub=f"↑ {format_rate(snap.net_up)}  ·  ↓ {format_rate(snap.net_down)}",
+        )
+
+        fans = snap.fans
+        if fans:
+            name, rpm = max(fans, key=lambda item: item[1])
+            fan_value, fan_unit, fan_sub = f"{rpm}", "RPM", f"{name[:14]} 转速"
+        elif gpu is not None and gpu.fan is not None:
+            fan_value, fan_unit, fan_sub = f"{gpu.fan:.0f}", "%", "GPU 风扇占空比"
+        else:
+            fan_value, fan_unit = "--", ""
+            fan_sub = "未检测到风扇（可加载 nct6775 模块）"
+        power = f" · {gpu.power:.0f} W" if gpu and gpu.power is not None else ""
+        self._sys_tile.set_value(fan_value, fan_unit, sub=fan_sub + power)
+
+    def _update_trends(self, snap: Snapshot) -> None:
+        history = self._collector.history()
+        self._trend_cpu.set_values(history.get("cpu_temp", []), max_value=100.0)
+        self._trend_gpu.set_values(history.get("gpu_util", []), max_value=100.0)
+        net = history.get("net_down", [])
+        peak = max(net) if net else 0.0
+        self._trend_net.set_values(net, max_value=max(1.0, math.ceil(peak * 1.2)))
+        self._uptime_label.set_text(f"运行 {format_uptime(snap.uptime)}")
+        self._proc_label.set_text(f"进程 {snap.process_count}")
+        self._load_label.set_text(
+            f"负载 {snap.load1:.1f} / {snap.load5:.1f} / {snap.load15:.1f}"
+        )
+
+    # ------------------------------------------------------------ 关闭
+    def apply_interval(self, seconds: float) -> None:
+        """运行中调整刷新间隔。"""
+        self._cfg.dashboard_interval = max(0.25, float(seconds))
+        if self._timeout_id:
+            GLib.source_remove(self._timeout_id)
+            self._timeout_id = 0
+        self._timeout_id = GLib.timeout_add(self._interval_ms(), self._tick)
+
+    def stop(self) -> None:
+        if self._timeout_id:
+            GLib.source_remove(self._timeout_id)
+            self._timeout_id = 0
