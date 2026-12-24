@@ -307,13 +307,26 @@ python3 -m msi_control.panel status
 cat /sys/module/nct6683/parameters/vision_fan_mask
 ```
 
-Only present CPU and chassis channels passing the seven-point PWM curve checks
-on the matching board, chip and port are candidates. Bit 0 is `pwm1`, and so on.
-A zero mask means no channels passed: stay in BIOS mode. The pump (`pwm2`) and
-firmware curves stay read-only. The `msi-fan` group only gets access to duty
-and mode nodes already writable by the driver. Before enabling control, select
-one known controllable fan. Observe RPM and temperature, then switch back to
-BIOS mode and verify recovery. Stop and reboot if readings are unexpected.
+Only present CPU and chassis channels on the matching board, chip and port are
+considered. The seven-point automatic curves must have nondecreasing temperatures
+and outputs. Mode `0x40` uses 8-bit duty. This unit's `0xc0` data is interpreted as
+16-bit RPM targets, restricted to 256 through 10000 with the engine locked,
+checked and idle. RPM targets are not exposed as PWM points. Manual mode uses a
+separate duty command. The firmware curves and pump (`pwm2`) stay read-only.
+
+`candidates` lists possible channels and `enabled` those accepted, not currently
+under manual control. The captured sample gives `0xe001` (1, 14, 15, 16). Stay
+in BIOS mode if the mask is zero. `probe` records the decision at driver load;
+`mode`, `points` and `now` are a fresh read-only sample. Failure codes include
+`mode` (unknown format), `wide` (duty above 255), `rpm-range` (speed out of
+range), `engine` (not ready) and `invalid` (temperature or monotonicity error).
+
+Optional hardware test: close the console and other fan controllers and leave the
+system idle. Only if chassis fan 14 is spinning, automatic and writable with
+`probe=ok` and `now=ok`, run `python3 tools/fan_probe.py --test 14`. This raises
+one selected fan (14, 15 or 16) by 15 percentage points for three seconds, checks
+duty and RPM, then attempts to restore and verify automatic mode. Do not enable
+global control if readings are unexpected. Reboot if recovery is not confirmed.
 
 To revert to backlight only, run `bash tools/install_vision.sh --sign-mok --fetch`
 and reboot.

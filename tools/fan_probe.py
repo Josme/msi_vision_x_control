@@ -4,6 +4,7 @@
 用法：
 
     python3 tools/fan_probe.py                 # 列出主板风扇/温度/PWM
+    python3 tools/fan_probe.py --test 14       # MS-B921 机箱风扇短暂提速并恢复自动模式
     python3 tools/fan_probe.py --set 1 60      # 通道 1 手动 60%
     python3 tools/fan_probe.py --auto 1        # 通道 1 还给 BIOS
     python3 tools/fan_probe.py --all-auto      # 所有本工具写过的通道恢复自动
@@ -17,10 +18,93 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import time
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from msi_control.fan import FanError, HwmonBackend  # noqa: E402
+
+
+def show_vision_diagnostics(device: Path) -> None:
+    params = device / "device/driver/module/parameters"
+    try:
+        mask = int((params / "vision_fan_mask").read_text().strip())
+        if int((params / "vision_customer_id").read_text().strip()) != 0x29E:
+            return
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError) as exc:
+        print(f"无法读取风扇扩展状态: {exc}")
+        return
+
+    print(f"\nMS-B921 风扇诊断（只读）: vision_fan_mask=0x{mask:04x}")
+    try:
+        report = (device / "msi_vision_fan_diag").read_text().strip()
+    except FileNotFoundError:
+        print("当前模块不提供逐通道诊断，需安装新版风扇扩展并重启。")
+        return
+    except OSError as exc:
+        print(f"读取风扇诊断失败: {exc}")
+        return
+    print("probe 为启动检查结果；mode 和 points 为本次读取的曲线模式与原始数据。")
+    print(report)
+
+
+def check_case_fan(backend: HwmonBackend, channel: int) -> None:
+    snapshot = backend.snapshot()
+    fan = snapshot.fan_map.get(channel)
+    if snapshot.chip != "nct6687" or channel not in (14, 15, 16):
+        raise FanError("试转仅支持 MS-B921 的机箱风扇 14、15、16")
+    params = Path(snapshot.path) / "device/driver/module/parameters"
+    try:
+        customer = int((params / "vision_customer_id").read_text())
+        mask = int((params / "vision_fan_mask").read_text())
+    except (OSError, ValueError) as exc:
+        raise FanError("无法确认 MS-B921 风扇驱动状态") from exc
+    if customer != 0x29E or not mask & (1 << (channel - 1)):
+        raise FanError("固件或通道未通过 MS-B921 调速检查")
+    try:
+        report = (Path(snapshot.path) / "msi_vision_fan_diag").read_text()
+    except OSError as exc:
+        raise FanError("无法确认风扇实时状态，未切换模式") from exc
+    matches = [line.split() for line in report.splitlines()
+               if line.startswith(f"fan{channel} ")]
+    if len(matches) != 1 or not {"probe=ok", "now=ok"}.issubset(matches[0]):
+        raise FanError("通道未通过启动和实时检查，未切换模式")
+    if not fan or not fan.writable or fan.enable != 2:
+        raise FanError("需要可写且处于 BIOS 自动模式的通道")
+    if (fan.rpm is None or fan.rpm <= 0 or fan.percent is None
+            or not 0 < fan.percent <= 85):
+        raise FanError("转速或占空比不适合试转，未切换模式")
+
+    target = fan.percent + 15
+    print(
+        f"fan{channel}: {fan.rpm} RPM，{fan.percent}% → {target}%（3 秒）",
+        flush=True,
+    )
+    try:
+        backend.set_percent(channel, target)
+        time.sleep(3)
+        result = backend.snapshot().fan_map.get(channel)
+        if (not result or result.enable != 1
+            or result.rpm is None or result.rpm <= 0):
+            raise FanError("手动模式或转速回读异常")
+        print(f"fan{channel}: 回读 {result.rpm} RPM，{result.percent}%")
+        if result.percent is None or abs(result.percent - target) > 2:
+            raise FanError("占空比未达到测试目标，请保持 BIOS 自动模式")
+        if result.rpm - fan.rpm < max(50, fan.rpm * 0.1):
+            raise FanError("未观察到明显提速，请保持 BIOS 自动模式")
+    finally:
+        if channel in backend.touched:
+            try:
+                backend.set_auto(channel)
+            except FanError as exc:
+                raise FanError(f"fan{channel} 恢复自动模式失败，请重启：{exc}") from exc
+        restored = backend.snapshot().fan_map.get(channel)
+        if not restored or restored.enable != 2:
+            raise FanError(f"无法确认 fan{channel} 已恢复 BIOS 自动模式，请检查并重启")
+        print(f"fan{channel}: 已确认恢复 BIOS 自动模式")
 
 
 def show(backend: HwmonBackend) -> None:
@@ -46,6 +130,8 @@ def show(backend: HwmonBackend) -> None:
             f"{percent:>4s}  "
             f"{pwm}  模式={mode}  {state}"
         )
+    if snapshot.chip == "nct6687" and snapshot.path:
+        show_vision_diagnostics(Path(snapshot.path))
 
 
 def main() -> int:
@@ -54,11 +140,19 @@ def main() -> int:
     parser.add_argument("--set", nargs=2, metavar=("CHANNEL", "PERCENT"), type=int)
     parser.add_argument("--auto", type=int, metavar="CHANNEL")
     parser.add_argument("--all-auto", action="store_true")
+    parser.add_argument("--test", type=int, choices=(14, 15, 16),
+                        help="MS-B921 单路机箱风扇短暂提速后恢复自动模式")
     args = parser.parse_args()
+    if args.test is not None and (
+        args.set or args.auto is not None or args.all_auto
+    ):
+        parser.error("--test 不能与其他调速操作同时使用")
 
     backend = HwmonBackend(args.root)
     try:
         show(backend)
+        if args.test is not None:
+            check_case_fan(backend, args.test)
         if args.set:
             channel, percent = args.set
             backend.set_percent(channel, percent)

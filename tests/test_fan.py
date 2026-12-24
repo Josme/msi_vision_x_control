@@ -153,6 +153,102 @@ def test_ms_b921_distinguishes_fan_extension_and_rejected_curves(tmp_path):
     assert not backend.snapshot().controllable
 
 
+def test_ms_b921_probe_reports_rejected_channels(tmp_path, capsys):
+    from tools.fan_probe import show
+
+    device = make_hwmon(tmp_path, "nct6687", pwm_enable=False)
+    params = device / "device/driver/module/parameters"
+    _write(params / "vision_customer_id", "670")
+    _write(params / "vision_fan_mask", "0")
+    backend = HwmonBackend(tmp_path)
+    show(backend)
+    assert "不提供逐通道诊断" in capsys.readouterr().out
+    report = (
+        "candidates=0xe001 enabled=0x0000 engine=0x60\n"
+        "fan14 probe=format mode=0x20 points=30:300,40:500\n"
+    )
+    _write(device / "msi_vision_fan_diag", report)
+    show(backend)
+    output = capsys.readouterr().out
+    assert "vision_fan_mask=0x0000" in output
+    assert report in output
+    assert not backend.touched
+    assert (device / "pwm1").read_text() == "128"
+
+
+@pytest.mark.parametrize("outcome", ["ok", "interrupt", "noise", "wrong-duty"])
+def test_ms_b921_case_fan_check(tmp_path, monkeypatch, outcome):
+    from tools import fan_probe
+
+    device = make_hwmon(tmp_path, "nct6687", enabled=2)
+    params = device / "device/driver/module/parameters"
+    _write(params / "vision_customer_id", "670")
+    _write(params / "vision_fan_mask", str(0xe001))
+    _write(device / "msi_vision_fan_diag", "fan14 probe=ok mode=0xc0 now=ok\n")
+    _write(device / "fan14_input", "589")
+    _write(device / "pwm14", "51")
+    _write(device / "pwm14_enable", "2")
+    backend = HwmonBackend(tmp_path)
+
+    def sample(_seconds):
+        assert (device / "pwm14_enable").read_text().strip() == "1"
+        assert (device / "pwm14").read_text().strip() == "89"
+        if outcome == "interrupt":
+            raise KeyboardInterrupt
+        if outcome == "wrong-duty":
+            _write(device / "pwm14", "51")
+        _write(device / "fan14_input", "615" if outcome == "noise" else "830")
+
+    monkeypatch.setattr(fan_probe.time, "sleep", sample)
+    if outcome == "interrupt":
+        with pytest.raises(KeyboardInterrupt):
+            fan_probe.check_case_fan(backend, 14)
+    elif outcome != "ok":
+        with pytest.raises(FanError, match="明显提速|占空比未达到"):
+            fan_probe.check_case_fan(backend, 14)
+    else:
+        fan_probe.check_case_fan(backend, 14)
+    assert (device / "pwm14_enable").read_text().strip() == "2"
+    assert not backend.touched
+    assert (device / "pwm1").read_text() == "128"
+    assert (device / "pwm2").read_text() == "255"
+
+
+def test_ms_b921_case_fan_check_rejects_unsafe_targets(tmp_path):
+    from tools.fan_probe import check_case_fan
+
+    device = make_hwmon(tmp_path, "nct6687", enabled=2)
+    params = device / "device/driver/module/parameters"
+    _write(params / "vision_customer_id", "670")
+    _write(params / "vision_fan_mask", "0")
+    _write(device / "fan14_input", "589")
+    _write(device / "pwm14", "51")
+    _write(device / "pwm14_enable", "2")
+    backend = HwmonBackend(tmp_path)
+    for channel in (1, 2, 14):
+        with pytest.raises(FanError):
+            check_case_fan(backend, channel)
+    _write(params / "vision_fan_mask", str(0xe001))
+    with pytest.raises(FanError, match="无法确认风扇实时状态"):
+        check_case_fan(backend, 14)
+    for report in (
+        "fan15 probe=ok now=ok",
+        "fan14 probe=ok now=engine\nfan15 probe=ok now=ok",
+        "fan14 probe=invalid now=ok",
+    ):
+        _write(device / "msi_vision_fan_diag", report)
+        with pytest.raises(FanError, match="启动和实时检查"):
+            check_case_fan(backend, 14)
+    assert (device / "pwm14_enable").read_text() == "2"
+    _write(device / "msi_vision_fan_diag", "fan14 probe=ok mode=0xc0 now=ok\n")
+    _write(device / "pwm14_enable", "1")
+    with pytest.raises(FanError):
+        check_case_fan(backend, 14)
+    assert (device / "pwm14_enable").read_text() == "1"
+    assert (device / "pwm14").read_text() == "51"
+    assert not backend.touched
+
+
 def test_nct6687_requires_mode_for_each_pwm(tmp_path):
     device = make_hwmon(tmp_path, "nct6687", enabled=2)
     (device / "pwm1_enable").unlink()
