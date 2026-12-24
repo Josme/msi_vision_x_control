@@ -1,0 +1,2 @@
+# Grant access only to the dedicated MS-B921 brightness attribute.
+ACTION=="add|change", SUBSYSTEM=="hwmon", ATTR{name}=="nct6687", TEST=="msi_vision_brightness", RUN+="/usr/bin/chgrp msi-panel /sys%p/msi_vision_brightness", RUN+="/usr/bin/chmod 0664 /sys%p/msi_vision_brightness"

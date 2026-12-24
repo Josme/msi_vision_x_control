@@ -1,0 +1,3 @@
+# 主板 hwmon（nct6775 / nct6683 / IT87）出现或变化时，
+# 重新给风扇 pwm 节点设置 msi-fan 组权限。
+SUBSYSTEM=="hwmon", ACTION=="add|change", RUN+="/usr/local/lib/msi-control/fan-permissions"

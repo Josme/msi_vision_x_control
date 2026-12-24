@@ -29,6 +29,7 @@ class PanelError(RuntimeError):
 
 class PanelPower:
     def __init__(self, connector: str = DEFAULT_CONNECTOR):
+        self._auto = not connector
         self.connector = connector
         self._proxy = None
 
@@ -51,9 +52,21 @@ class PanelPower:
         return self._proxy
 
     def state(self):
-        serial, monitors, lms, props = self.proxy.call_sync(
-            "GetCurrentState", None, Gio.DBusCallFlags.NONE, 5000, None
-        ).unpack()
+        try:
+            serial, monitors, lms, props = self.proxy.call_sync(
+                "GetCurrentState", None, Gio.DBusCallFlags.NONE, 5000, None
+            ).unpack()
+        except GLib.Error as exc:
+            raise PanelError("无法读取 GNOME 显示配置，请检查桌面会话") from exc
+        if self._auto:
+            matches = [
+                spec[0] for spec, _, info in monitors
+                if "msi vision" in f"{spec[2]} {info.get('display-name', '')}".casefold()
+                or (spec[1].upper() == "MSI" and spec[2].lower() in ("b921", "0xb921"))
+            ]
+            if len(matches) != 1:
+                raise PanelError("无法唯一识别 MSI Vision 前屏")
+            self.connector = matches[0]
         modes: dict[str, str] = {}
         for monitor in monitors:
             connector = monitor[0][0]
@@ -79,10 +92,9 @@ class PanelPower:
         return any(m[0][0] == self.connector for m in monitors)
 
     def is_enabled(self) -> bool:
-        try:
-            _, _, lms, _, _ = self.state()
-        except Exception:
-            return False
+        _, monitors, lms, _, _ = self.state()
+        if self.connector not in {m[0][0] for m in monitors}:
+            raise PanelError(f"未检测到输出 {self.connector}")
         return self.connector in self.active(lms)
 
     def _apply(self, payload) -> None:
@@ -164,7 +176,11 @@ class PanelPower:
         if backup is None:
             return
         _, monitors, lms, _, _ = self.state()
+        if backup.get("connector") != self.connector:
+            raise PanelError("备份与目标显示器不匹配")
         present = {monitor[0][0] for monitor in monitors}
+        if self.connector not in present:
+            raise PanelError(f"未检测到输出 {self.connector}")
         modes = backup.get("modes", {})
 
         payload = []

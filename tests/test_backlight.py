@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 from msi_control.backlight import (
-    DDC_DEST,
-    DDC_SRC,
     VCP_BRIGHTNESS,
     DdcDisplay,
     encode_request,
@@ -13,24 +11,34 @@ from msi_control.backlight import (
 )
 
 
-def _checksum(payload: bytes) -> int:
-    value = DDC_DEST ^ DDC_SRC
-    for byte in payload:
-        value ^= byte
-    return value
-
-
 def test_encode_get_brightness():
     packet = encode_request([0x01, VCP_BRIGHTNESS])
     assert packet[:4] == bytes((0x51, 0x82, 0x01, 0x10))
     assert len(packet) == 5
-    assert packet[-1] == _checksum(packet[:-1])
+    assert packet == bytes.fromhex("51 82 01 10 ac")
 
 
 def test_encode_set_brightness():
     packet = encode_request([0x03, VCP_BRIGHTNESS, 0x00, 0x64])
     assert packet[:6] == bytes((0x51, 0x84, 0x03, 0x10, 0x00, 0x64))
-    assert packet[-1] == _checksum(packet[:-1])
+    assert packet == bytes.fromhex("51 84 03 10 00 64 cc")
+
+
+def test_no_ddc_fallback_to_main(monkeypatch):
+    from msi_control import backlight
+
+    main = DdcDisplay(16, "W3408SQK", "TGD", supports_brightness=True)
+    panel = DdcDisplay(11, "MSI Vision", "MSI")
+    screens = [main, panel]
+    monkeypatch.setattr(backlight, "enumerate_displays", lambda: screens)
+    service = backlight.BacklightService()
+    service._do_detect()
+    assert service.state().selected == panel
+    assert not service.state().available
+    screens.pop()
+    service._do_detect()
+    assert service.state().selected is None
+    assert not service.state().available
 
 
 def test_parse_real_reply():

@@ -15,7 +15,9 @@ from gi.repository import Gio, GLib, Gtk  # noqa: E402
 from .. import APP_ID, APP_NAME, __version__  # noqa: E402
 from ..backlight import BacklightService  # noqa: E402
 from ..config import Config  # noqa: E402
+from ..fan import FanService  # noqa: E402
 from ..lighting.service import LightingService  # noqa: E402
+from ..panel import PanelBacklight  # noqa: E402
 from ..stats import StatsCollector  # noqa: E402
 from .dashboard import DashboardWindow  # noqa: E402
 from .style import APP_CSS, DASHBOARD_CSS, load_css  # noqa: E402
@@ -32,6 +34,7 @@ class MsiControlApp(Gtk.Application):
         kiosk: bool = False,
         dashboard: bool = False,
         windowed: bool = False,
+        page: str = "overview",
     ):
         super().__init__(
             application_id=APP_ID,
@@ -41,10 +44,13 @@ class MsiControlApp(Gtk.Application):
         self.kiosk = kiosk
         self.windowed = windowed
         self.open_dashboard_on_start = dashboard
+        self.page = page
 
         self.collector = StatsCollector(interval=max(0.5, cfg.dashboard_interval))
         self.service = LightingService(cfg)
+        self.fans = FanService(cfg, temp_provider=self.collector.cpu_temperature)
         self.backlight = BacklightService(cfg.backlight_bus, on_detect=self._save_backlight_bus)
+        self.panel_backlight = PanelBacklight(cfg, simulate=cfg.simulate)
         self.window: ControlWindow | None = None
         self.dashboard_window: DashboardWindow | None = None
         self._screenshot_path: str | None = None
@@ -60,6 +66,7 @@ class MsiControlApp(Gtk.Application):
         self.collector.start()
         self.service.set_temp_provider(self.collector.cpu_temperature)
         self.service.start()
+        self.fans.start()
         self.backlight.start()
 
     def do_activate(self) -> None:
@@ -71,7 +78,13 @@ class MsiControlApp(Gtk.Application):
 
         if self.window is None:
             self.window = ControlWindow(
-                self, self.cfg, self.service, self.collector, self.backlight
+                self,
+                self.cfg,
+                self.service,
+                self.collector,
+                self.backlight,
+                self.fans,
+                initial_page=self.page,
             )
             self.window.present()
             if self.open_dashboard_on_start:
@@ -83,6 +96,7 @@ class MsiControlApp(Gtk.Application):
             GLib.timeout_add(2500, self._take_screenshot)
 
     def do_shutdown(self) -> None:
+        self.fans.shutdown()
         self.service.shutdown()
         self.backlight.shutdown()
         self.collector.stop()
@@ -103,15 +117,20 @@ class MsiControlApp(Gtk.Application):
         if self.dashboard_window is not None:
             self.dashboard_window.present()
             return
-        from .window import pick_monitor
+        from .monitors import pick_monitor
 
+        monitor = pick_monitor(self.cfg)
+        if monitor is None and not self.windowed:
+            log.warning("未找到副屏，请先通过 --page display 指定显示器")
+            return
         self.dashboard_window = DashboardWindow(
             self,
             self.collector,
             self.cfg,
-            pick_monitor(self.cfg),
+            monitor,
             on_close=self._dashboard_closed,
             fullscreen=not self.windowed,
+            panel_backlight=self.panel_backlight,
         )
 
     def _dashboard_closed(self) -> None:
@@ -132,6 +151,8 @@ class MsiControlApp(Gtk.Application):
             from gi.repository import Graphene
 
             widget = target.get_child()
+            if widget is None:
+                raise RuntimeError("窗口没有内容")
             width = max(1, widget.get_width())
             height = max(1, widget.get_height())
             paintable = Gtk.WidgetPaintable.new(widget)
@@ -164,7 +185,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         description="MSI 机箱灯效 + 副屏仪表盘控制器",
     )
     parser.add_argument(
-        "--simulate", action="store_true", help="使用内置虚拟灯控设备（无需硬件）"
+        "--simulate", action="store_true", help="模拟灯控、风扇和前屏背光"
     )
     parser.add_argument(
         "--kiosk", action="store_true", help="仅全屏显示副屏仪表盘（适合开机自启）"
@@ -174,6 +195,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     )
     parser.add_argument(
         "--windowed", action="store_true", help="仪表盘以窗口方式显示（调试用，不占满全屏）"
+    )
+    parser.add_argument(
+        "--page",
+        choices=("overview", "hub", "lighting", "fan", "display", "settings"),
+        default="overview",
+        help="启动时打开的功能页（默认性能概览）",
     )
     parser.add_argument(
         "--screenshot",
@@ -202,6 +229,7 @@ def main(argv: list[str] | None = None) -> int:
         kiosk=args.kiosk,
         dashboard=args.dashboard or cfg.auto_start_dashboard,
         windowed=args.windowed,
+        page=args.page,
     )
     if args.screenshot:
         app._screenshot_path = args.screenshot

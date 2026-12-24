@@ -37,6 +37,8 @@ class GpuStats:
     mem_total: int = 0     # MiB
     power: float | None = None
     fan: float | None = None
+    clock: float | None = None       # MHz
+    mem_clock: float | None = None   # MHz
 
 
 @dataclass(frozen=True)
@@ -227,27 +229,36 @@ class StatsCollector:
     def _read_gpu(self) -> GpuStats | None:
         if not self._has_nvidia:
             return None
-        query = (
+        base = (
             "name,temperature.gpu,utilization.gpu,memory.used,memory.total,"
             "power.draw,fan.speed"
         )
-        try:
-            out = subprocess.run(
-                [
-                    "nvidia-smi",
-                    f"--query-gpu={query}",
-                    "--format=csv,noheader,nounits",
-                ],
-                capture_output=True,
-                text=True,
-                timeout=2.0,
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            return None
-        if out.returncode != 0 or not out.stdout.strip():
-            return None
-        fields = [part.strip() for part in out.stdout.splitlines()[0].split(",")]
+        full = (
+            "name,temperature.gpu,utilization.gpu,memory.used,memory.total,"
+            "power.draw,fan.speed,clocks.current.graphics,clocks.current.memory"
+        )
+        fields: list[str] = []
+        # 老驱动不认识 clocks.* 字段时退回基础查询，至少保留温度/占用。
+        for query in (full, base):
+            try:
+                out = subprocess.run(
+                    [
+                        "nvidia-smi",
+                        f"--query-gpu={query}",
+                        "--format=csv,noheader,nounits",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=2.0,
+                    check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                return None
+            if out.returncode == 0 and out.stdout.strip():
+                fields = [
+                    part.strip() for part in out.stdout.splitlines()[0].split(",")
+                ]
+                break
         if len(fields) < 7:
             return None
 
@@ -265,6 +276,8 @@ class StatsCollector:
             mem_total=int(num(fields[4]) or 0),
             power=num(fields[5]),
             fan=num(fields[6]),
+            clock=num(fields[7]) if len(fields) > 7 else None,
+            mem_clock=num(fields[8]) if len(fields) > 8 else None,
         )
 
     @staticmethod
@@ -277,6 +290,5 @@ class StatsCollector:
         for name, entries in (fans or {}).items():
             for entry in entries:
                 label = entry.label or name
-                if entry.current:
-                    result.append((label, int(entry.current)))
+                result.append((label, int(entry.current or 0)))
         return tuple(result)

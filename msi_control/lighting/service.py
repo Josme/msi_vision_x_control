@@ -285,6 +285,7 @@ class LightingService:
         try:
             self._client.connect()
         except Exception as exc:
+            last_error: Exception | None = exc
             if (
                 self.cfg.auto_start_server
                 and not Msi761Controller.available()
@@ -294,17 +295,17 @@ class LightingService:
                 try:
                     self._client.connect()
                 except Exception as retry_exc:
-                    exc = retry_exc
+                    last_error = retry_exc
                 else:
-                    exc = None
-            if exc is not None:
+                    last_error = None
+            if last_error is not None:
                 self._update(
                     connected=False,
                     simulating=False,
                     devices=(),
                     device_index=-1,
                     status="未连接",
-                    error=f"{type(exc).__name__}: {exc}",
+                    error=f"{type(last_error).__name__}: {last_error}",
                     busy=False,
                 )
                 return
@@ -536,6 +537,78 @@ class LightingService:
             self._update(
                 status=f"已应用：{EFFECTS.get(self.cfg.effect, self.cfg.effect)}"
             )
+
+        self.submit(task)
+
+    def apply_settings(
+        self,
+        *,
+        effect: str | None = None,
+        color: str | None = None,
+        color2: str | None = None,
+        brightness: int | None = None,
+        speed: float | None = None,
+    ) -> None:
+        """一次性应用一组灯效设置（界面「应用」按钮）。"""
+
+        def task() -> None:
+            if effect is not None:
+                self.cfg.effect = effect if effect in EFFECTS else "static"
+            if color is not None:
+                self.cfg.color = color
+            if color2 is not None:
+                self.cfg.color2 = color2
+            if brightness is not None:
+                self.cfg.brightness = max(0, min(100, int(brightness)))
+            if speed is not None:
+                self.cfg.effect_speed = max(0.2, min(3.0, float(speed)))
+            self.cfg.save()
+            state = self.state()
+            if not state.connected:
+                self._update(error="尚未连接设备", status="未连接")
+                return
+            self._apply_effect_locked()
+            self._update(
+                status=f"已应用：{EFFECTS.get(self.cfg.effect, self.cfg.effect)}"
+            )
+
+        self.submit(task)
+
+    def switch_lighting_profile(self, slot: int | str) -> None:
+        """切换灯光配置文件：保存当前设置到旧槽位，载入新槽位。"""
+        slot = str(slot)
+
+        def task() -> None:
+            current = str(self.cfg.lighting_profile or "1")
+            self.cfg.lighting_profiles[current] = {
+                "effect": self.cfg.effect,
+                "color": self.cfg.color,
+                "color2": self.cfg.color2,
+                "brightness": int(self.cfg.brightness),
+                "effect_speed": float(self.cfg.effect_speed),
+            }
+            target = self.cfg.lighting_profiles.get(slot) or {}
+            self.cfg.lighting_profile = slot
+            self.cfg.effect = str(target.get("effect") or "static")
+            self.cfg.color = str(target.get("color") or self.cfg.color)
+            self.cfg.color2 = str(target.get("color2") or self.cfg.color2)
+            try:
+                self.cfg.brightness = max(
+                    0, min(100, int(target.get("brightness", self.cfg.brightness)))
+                )
+            except (TypeError, ValueError):
+                pass
+            try:
+                self.cfg.effect_speed = max(
+                    0.2,
+                    min(3.0, float(target.get("effect_speed", self.cfg.effect_speed))),
+                )
+            except (TypeError, ValueError):
+                pass
+            self.cfg.save()
+            if self.state().connected:
+                self._apply_effect_locked()
+            self._update(status=f"已切换灯光配置 {slot}")
 
         self.submit(task)
 

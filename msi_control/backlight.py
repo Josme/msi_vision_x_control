@@ -41,7 +41,7 @@ class DdcError(RuntimeError):
 
 # ---------------------------------------------------------------- 报文
 def _checksum(payload: bytes) -> int:
-    value = DDC_DEST ^ DDC_SRC
+    value = DDC_DEST  # payload 已含源地址 0x51
     for byte in payload:
         value ^= byte
     return value
@@ -177,6 +177,8 @@ class DdcBacklight:
             raise DdcError("DDC 总线未打开")
         os.write(self._fd, encode_request(data))
         time.sleep(0.05)
+        if data[0] == 0x03:  # Set VCP 不返回数据，随后由 Get VCP 单独回读
+            return b""
         return os.read(self._fd, 12)
 
     def probe(self, bus: int) -> tuple[int, int] | None:
@@ -278,6 +280,8 @@ class BacklightState:
 
     @property
     def status(self) -> str:
+        if self.error:
+            return self.error
         display = self.selected
         if display is None:
             return self.error or "未检测到显示器"
@@ -361,6 +365,7 @@ class BacklightService:
 
     def _do_detect(self) -> None:
         self._update(busy=True, error="")
+        self._controller.close()
         displays = enumerate_displays()
         if not displays:
             self._update(
@@ -371,11 +376,16 @@ class BacklightService:
             )
             return
 
-        # 目标：优先用户上次选择，其次第一块支持亮度的屏
+        # 即使前屏不支持 DDC，也不能把用户选择悄悄换成主屏。
         target = next(
-            (d for d in displays if d.bus == self._preferred and d.supports_brightness),
+            (d for d in displays if d.bus == self._preferred),
             None,
-        ) or next((d for d in displays if d.supports_brightness), displays[0])
+        ) or next((d for d in displays if d.name.casefold() == "msi vision"), None)
+        if target is None and self._preferred >= 0:
+            self._update(displays=tuple(displays), bus=-1, available=False,
+                         busy=False, error="上次选择的显示器已断开，请重新选择")
+            return
+        target = target or displays[0]
 
         self._preferred = target.bus
         self._update(

@@ -1,0 +1,3 @@
+*.sh text eol=lf
+*.rules text eol=lf
+packaging/msi-fan-permissions text eol=lf

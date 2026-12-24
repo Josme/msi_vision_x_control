@@ -1,0 +1,235 @@
+"""风扇曲线与 hwmon 后端测试（使用临时目录模拟 sysfs）。"""
+
+from __future__ import annotations
+
+import time
+import stat
+from pathlib import Path
+
+from msi_control.config import Config
+from msi_control.fan import (
+    FanCurve,
+    FanService,
+    HwmonBackend,
+    PRESETS,
+    default_temp,
+    preset_curve,
+    temp_by_key,
+)
+
+
+def _write(path: Path, value: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(value, encoding="utf-8")
+
+
+def make_hwmon(
+    root: Path,
+    name: str = "nct6799",
+    *,
+    pwm: bool = True,
+    pwm_enable: bool = True,
+    rpm: int = 670,
+    enabled: int = 5,
+) -> Path:
+    device = root / "hwmon0"
+    _write(device / "name", name)
+    _write(device / "fan1_input", str(rpm))
+    _write(device / "fan2_input", "3157")
+    _write(device / "temp1_input", "34000")
+    _write(device / "temp1_label", "CPUTIN")
+    _write(device / "temp2_input", "41000")
+    _write(device / "temp2_label", "SYSTIN")
+    if pwm:
+        _write(device / "pwm1", "128")
+        _write(device / "pwm2", "255")
+        if pwm_enable:
+            _write(device / "pwm1_enable", str(enabled))
+            _write(device / "pwm2_enable", str(enabled))
+        else:
+            # 模拟 Ubuntu 24.04 nct6683 对 MSI 板的只读 pwm 节点
+            for name in ("pwm1", "pwm2"):
+                (device / name).chmod(stat.S_IREAD)
+    return device
+
+
+def test_curve_interpolation_and_presets():
+    curve = FanCurve(((30.0, 20), (50.0, 40), (70.0, 80)))
+    assert curve.duty(20) == 20
+    assert curve.duty(30) == 20
+    assert curve.duty(40) == 30
+    assert curve.duty(50) == 40
+    assert curve.duty(60) == 60
+    assert curve.duty(80) == 80
+
+    assert PRESETS["full"].duty(25) == 100
+    assert preset_curve("silent").duty(90) == 100
+    assert preset_curve("balanced", pump=True).duty(80) == 100
+
+
+def test_curve_normalize_rejects_garbage():
+    curve = FanCurve.normalize(
+        [[80, 120], [30, -5], ["bad", 10], [50, 55], [50, 60]]
+    )
+    assert curve.points == ((30.0, 0), (50.0, 60), (80.0, 100))
+    fallback = FanCurve(((0.0, 40), (100.0, 80)))
+    assert FanCurve.normalize([], fallback) == fallback
+
+
+def test_backend_detects_and_reads(tmp_path):
+    make_hwmon(tmp_path, "nct6799d")
+    other = tmp_path / "hwmon1"
+    _write(other / "name", "coretemp")
+    _write(other / "temp1_input", "50000")
+
+    backend = HwmonBackend(tmp_path)
+    snapshot = backend.detect()
+    assert snapshot.chip == "nct6799d"
+    assert snapshot.path.endswith("hwmon0")
+    assert len(snapshot.fans) == 2
+    assert snapshot.fans[0].label == "CPU 风扇 1"
+    assert snapshot.fans[0].rpm == 670
+    assert snapshot.fans[0].percent == 50
+    assert snapshot.fans[0].enable == 5
+    assert snapshot.fans[0].writable is True
+    assert snapshot.temps[0].label == "CPU 脚座温度"
+    assert snapshot.temps[0].value == 34.0
+    assert snapshot.available is True
+    assert snapshot.controllable
+
+
+def test_backend_manual_and_restore(tmp_path):
+    device = make_hwmon(tmp_path, enabled=5)
+    backend = HwmonBackend(tmp_path)
+    backend.detect()
+
+    backend.set_percent(1, 75)
+    assert (device / "pwm1_enable").read_text().strip() == "1"
+    assert 190 <= int((device / "pwm1").read_text().strip()) <= 192
+
+    backend.set_percent(1, 30)
+    assert 76 <= int((device / "pwm1").read_text().strip()) <= 77
+
+    backend.set_auto(1)
+    assert (device / "pwm1_enable").read_text().strip() == "5"
+
+    # 第二个风扇也要恢复
+    backend.set_percent(2, 40)
+    backend.restore_all()
+    assert (device / "pwm2_enable").read_text().strip() == "5"
+    assert backend.touched == ()
+
+
+def test_backend_without_pwm_is_read_only(tmp_path):
+    make_hwmon(tmp_path, pwm=False)
+    snapshot = HwmonBackend(tmp_path).detect()
+    assert snapshot.fans
+    assert all(not fan.writable for fan in snapshot.fans)
+    assert snapshot.controllable == ()
+    assert "pwm" in snapshot.control_reason
+
+
+def test_msi_nct6687_driver_read_only_explained(tmp_path):
+    make_hwmon(tmp_path, "nct6687", pwm=True, pwm_enable=False)
+    snapshot = HwmonBackend(tmp_path).detect()
+    assert snapshot.available
+    assert snapshot.controllable == ()
+    assert "只读" in snapshot.control_reason
+    assert "NCT6687D" in snapshot.control_reason
+    assert "Ubuntu 24.04" in snapshot.control_reason
+
+
+def test_backend_missing_chip(tmp_path):
+    snapshot = HwmonBackend(tmp_path).detect()
+    assert snapshot.error
+    assert snapshot.available is False
+
+
+def test_temp_selection(tmp_path):
+    device = make_hwmon(tmp_path)
+    _write(device / "temp3_input", "47000")
+    _write(device / "temp3_label", "PECI Agent 0")
+    snapshot = HwmonBackend(tmp_path).detect()
+
+    chosen = default_temp(snapshot)
+    assert chosen is not None
+    assert chosen.label == "CPU 核心温度"
+    assert temp_by_key(snapshot, "temp2").label == "系统温度"
+    assert temp_by_key(snapshot, 3).value == 47.0
+    assert temp_by_key(snapshot, "cpu") is None
+
+
+def test_service_applies_curve_and_restores(tmp_path):
+    device = make_hwmon(tmp_path, enabled=5)
+    cfg = Config()
+    cfg.save = lambda: None  # type: ignore[method-assign]
+    cfg.fan_curves["1"] = [[30, 20], [50, 50], [80, 100]]
+    cfg.fan_hysteresis = 1
+
+    service = FanService(
+        cfg,
+        backend=HwmonBackend(tmp_path),
+        temp_provider=lambda: 60.0,
+        interval=0.5,
+    )
+    service.start()
+    try:
+        service.set_enabled(True)
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if service.state().enabled and (device / "pwm1_enable").read_text().strip() == "1":
+                break
+            time.sleep(0.1)
+        state = service.state()
+        assert state.available
+        assert state.enabled
+        # 60℃ 在 50/80 间插值 => 66~67%
+        pwm = int((device / "pwm1").read_text().strip())
+        assert 168 <= pwm <= 172
+        assert state.duty_map[1] >= 60
+
+        service.restore_auto()
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if (device / "pwm1_enable").read_text().strip() == "5":
+                break
+            time.sleep(0.1)
+        assert (device / "pwm1_enable").read_text().strip() == "5"
+    finally:
+        service.shutdown()
+
+
+def test_service_without_permission_is_read_only(tmp_path):
+    make_hwmon(tmp_path)
+    cfg = Config()
+    cfg.save = lambda: None  # type: ignore[method-assign]
+    service = FanService(cfg, backend=HwmonBackend(tmp_path), interval=0.5)
+    service.start()
+    try:
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and not service.state().available:
+            time.sleep(0.1)
+        assert service.state().available
+        assert service.state().enabled is False
+    finally:
+        service.shutdown()
+
+
+def test_simulated_backend_for_ui_preview():
+    cfg = Config()
+    cfg.simulate = True
+    cfg.save = lambda: None  # type: ignore[method-assign]
+    service = FanService(cfg, interval=0.5)
+    service.start()
+    try:
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and not service.state().available:
+            time.sleep(0.1)
+        state = service.state()
+        assert state.available
+        assert state.chip.startswith("Simulated")
+        assert len(state.fans) == 5
+        assert state.writable
+        assert state.fans[0].rpm and state.fans[0].rpm > 0
+    finally:
+        service.shutdown()

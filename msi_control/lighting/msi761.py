@@ -217,9 +217,11 @@ class Msi761Controller:
         if self._fd is None:
             return
         now = time.monotonic()
-        if not force and now - self._last_flush < MIN_FLUSH_INTERVAL:
-            return
-        self._last_flush = now
+        # 静态颜色和关灯只发一次，工作线程等待下一帧，不能丢弃最终状态。
+        remaining = MIN_FLUSH_INTERVAL - (now - self._last_flush)
+        if not force and remaining > 0:
+            time.sleep(remaining)
+        self._last_flush = time.monotonic()
         for zone, colors in zip(ZONE_ORDER, self._zone_colors):
             self._send(build_zone_packet(zone, colors, self._brightness))
 

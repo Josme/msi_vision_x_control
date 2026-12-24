@@ -81,6 +81,20 @@ def test_controller_zone_and_global_updates():
     assert all(packet[7:10] == b"\x00\x00\x00" for packet in sent)
 
 
+def test_rapid_static_and_off_are_delivered(monkeypatch):
+    controller = Msi761Controller((1, 1, 1, 1))
+    controller._fd = 1
+    controller._build_device()
+    sent = []
+    monkeypatch.setattr(controller, "_send", sent.append)
+    controller._flush(force=True)
+    for color in [(255, 0, 0), (0, 0, 0)]:
+        sent.clear()
+        controller.update_leds(controller.devices[0], [color] * 4)
+        assert len(sent) == 4
+        assert all(packet[7:10] == bytes(color) for packet in sent)
+
+
 class _FakeRGB:
     protocol = 5
 

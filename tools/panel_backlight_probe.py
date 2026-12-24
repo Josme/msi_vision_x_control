@@ -2,9 +2,8 @@
 """副屏背光私有通道探针（222a:0001 触摸屏的 256 字节厂商 feature report 0x06）。
 
 背景：
-  前屏不支持 DDC/CI；Windows 侧 MSI HMI 通过私有链路发送 8 字节命令
-  ``05 03 01 08 01 00 04 <亮度>``（见 README）。本工具用于在 Linux 上
-  先读取该通道的基线内容，再按候选封装做受控写入实验。
+  旧版候选协议，仅供历史对照。MS-B921 的背光由 NCT6687D 控制，
+  Windows HMI 的本地服务消息不能直接写入触摸屏。
 
 子命令：
     read          只读，打印 feature report 0x06 的头部（安全）
@@ -25,6 +24,7 @@ import os
 import re
 import sys
 import time
+from pathlib import Path
 
 VID = 0x222A
 PID = 0x0001
@@ -137,6 +137,8 @@ def main(argv: list[str]) -> int:
 
     if args.dry_run:
         return 0
+    if Path("/sys/class/dmi/id/board_name").read_text().strip() == "MS-B921":
+        parser.error("MS-B921 使用 EC 背光，请改用 python3 -m msi_control.panel status")
 
     fd = open_device()
     if fd is None:

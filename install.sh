@@ -227,6 +227,51 @@ if [[ -f "${REPO_DIR}/packaging/60-msi-control.rules" ]]; then
     fi
 fi
 
+# ---------------------------------------------------------------- 风扇权限
+# hwmon 的 pwmN / pwmN_enable 默认只有 root 可写。这里建立一个 msi-fan 组，
+# 安装一个很小的权限脚本，并用 udev 规则在主板传感器出现时自动授权。
+if [[ -f "${REPO_DIR}/packaging/msi-fan-permissions" && -f "${REPO_DIR}/packaging/61-msi-fan.rules" ]]; then
+    info "配置风扇控制权限（nct6775 / nct6683 / IT87）"
+    as_root install -d /usr/local/lib/msi-control
+    as_root install -m 755 "${REPO_DIR}/packaging/msi-fan-permissions" \
+        /usr/local/lib/msi-control/fan-permissions
+    as_root install -m 644 "${REPO_DIR}/packaging/61-msi-fan.rules" \
+        /etc/udev/rules.d/61-msi-fan.rules
+
+    if ! getent group msi-fan >/dev/null 2>&1; then
+        as_root groupadd --system msi-fan 2>/dev/null || true
+    fi
+    # 尽量现在就把模块加载起来；若内核没有该驱动则忽略。
+    for module in nct6775 nct6683; do
+        as_root modprobe "$module" 2>/dev/null || true
+    done
+    if ! grep -qsE '^(nct6[0-9]{3}|it8[0-9]{3})' /sys/class/hwmon/hwmon*/name 2>/dev/null; then
+        warn "未检测到 nct6683 风扇控制器。"
+        warn "MSI Z890 / NCT6687D-R 在 Ubuntu 24.04 内核上可能不被识别："
+        warn "  sudo modprobe nct6683 force=1   # 仅监控，仍不能写 PWM"
+        warn "写风扇曲线需要带 MSI NCT6687D 补丁的新内核（24.04 默认内核不支持）。"
+    fi
+    if [[ -d /etc/modules-load.d ]]; then
+        cat <<'EOF' | as_root tee /etc/modules-load.d/msi-control-fan.conf >/dev/null
+nct6775
+nct6683
+EOF
+    fi
+
+    as_root /usr/local/lib/msi-control/fan-permissions || \
+        warn "风扇权限脚本执行失败；可稍后重新登录后再运行 ./install.sh"
+    if getent group msi-fan >/dev/null 2>&1 && [[ ${EUID} -ne 0 ]]; then
+        as_root usermod -aG msi-fan "$USER" || true
+    fi
+    as_root udevadm control --reload-rules 2>/dev/null || true
+    as_root udevadm trigger --subsystem-match=hwmon 2>/dev/null || true
+    ok "风扇权限已配置（组 msi-fan；仅当内核暴露可写 pwm 时才能调速）"
+fi
+
+if [[ $(cat /sys/class/dmi/id/board_name 2>/dev/null) == MS-B921 ]]; then
+    info "前屏背光需另装 nct6683 扩展，详见 README 的 MS-B921 前屏背光章节"
+fi
+
 # 用户组（i2c / plugdev）
 if have usermod && [[ ${EUID} -ne 0 ]]; then
     for grp in i2c plugdev; do
@@ -253,9 +298,9 @@ cat > "$APP_DIR/msi-control.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=MSI Control
-Name[zh_CN]=MSI 机箱灯效与副屏
-Comment=Control MSI Mystic Light and the secondary display dashboard
-Comment[zh_CN]=控制 MSI 机箱灯光与副屏仪表盘
+Name[zh_CN]=MSI Control（灯光 / 风扇 / 副屏）
+Comment=MSI Center-style control for Mystic Light, fans and the secondary display
+Comment[zh_CN]=MSI Center 风格：控制机箱灯光、风扇曲线与副屏仪表盘
 Exec=${BIN_DIR}/msi-control
 Icon=${ICON_NAME}
 Terminal=false
@@ -311,11 +356,13 @@ fi
 cat <<EOF
 
 下一步：
-  1) 重新登录（让 i2c/plugdev 组生效）
+  1) 重新登录（让 i2c/plugdev/msi-fan 组生效）
   2) 启动灯光服务：openrgb --server
      或：systemctl --user enable --now openrgb-server
   3) 运行控制台：msi-control
-     无硬件时可先试：msi-control --simulate
+      无硬件时可先试：msi-control --simulate
+  4) 打开「酷冷指南」确认 RPM；若「MSI Center 模式」灰色，
+     说明 Ubuntu 24.04 的 nct6683 对 NCT6687D 只读，详见 README「风扇控制说明」
 EOF
 
 if [[ "$OPENRGB_OK" -eq 0 && "$INSTALL_OPENRGB" -eq 1 ]]; then
