@@ -13,6 +13,7 @@ from ..fan import (  # noqa: E402
     PRESET_LABELS,
     permission_hint,
 )
+from ..i18n import localize_name, t  # noqa: E402
 from .widgets import (  # noqa: E402
     CurveEditor,
     FanCard,
@@ -49,13 +50,13 @@ class FanPage(Gtk.Box):
         root = page_root()
         root.append(
             page_header(
-                "酷冷指南",
-                "Cooling Wizard · hwmon 风扇控制",
+                t("酷冷指南"),
+                t("Cooling Wizard · hwmon 风扇控制"),
             )
         )
 
         self._profiles = ProfileTabs(
-            [f"配置文件 {index}" for index in range(1, 6)],
+            [t("配置文件 {n}", n=index) for index in range(1, 6)],
             self._on_profile_selected,
         )
         self._profiles.set_active(self._profile_index())
@@ -67,20 +68,24 @@ class FanPage(Gtk.Box):
         root.append(self._banner)
 
         toolbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self._profile_title = label("配置文件 1", "section-title")
+        self._profile_title = label(t("配置文件 {n}", n=1), "section-title")
         toolbar.append(self._profile_title)
-        self._status = label("正在检测风扇…", "muted")
+        self._status = label(t("正在检测风扇…"), "muted")
         toolbar.append(self._status)
         toolbar.append(spacer())
         toolbar.append(
-            icon_button("view-refresh-symbolic", "重新检测风扇", self.host.fans.refresh)
+            icon_button(
+                "view-refresh-symbolic", t("重新检测风扇"), self.host.fans.refresh
+            )
         )
         toolbar.append(
             icon_button(
-                "edit-undo-symbolic", "恢复平衡曲线", lambda: self._apply_preset("balanced")
+                "edit-undo-symbolic",
+                t("恢复平衡曲线"),
+                lambda: self._apply_preset("balanced"),
             )
         )
-        toolbar.append(gradient_button("应用", self._apply))
+        toolbar.append(gradient_button(t("应用"), self._apply))
         root.append(toolbar)
 
         root.append(self._build_board())
@@ -90,15 +95,15 @@ class FanPage(Gtk.Box):
 
     # ------------------------------------------------------------ 构建
     def _build_board(self) -> Gtk.Widget:
-        panel = Panel("主板")
+        panel = Panel(t("主板"))
         modes = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self._msi_mode = ModeButton("跟随 MSI Center 模式", self._enable_control)
-        self._bios_mode = ModeButton("BIOS 模式", self._disable_control)
+        self._msi_mode = ModeButton(t("跟随 MSI Center 模式"), self._enable_control)
+        self._bios_mode = ModeButton(t("BIOS 模式"), self._disable_control)
         modes.append(self._msi_mode)
         modes.append(self._bios_mode)
         panel.append(modes)
         self._mode_hint = label(
-            "BIOS 自动模式：程序只读取转速，不会写 PWM。", "muted"
+            t("BIOS 自动模式：程序只读取转速，不会写 PWM。"), "muted"
         )
         panel.append(self._mode_hint)
 
@@ -111,7 +116,7 @@ class FanPage(Gtk.Box):
         self._fan_box.set_column_spacing(10)
         panel.append(self._fan_box)
         self._fan_empty = label(
-            "未检测到主板风扇控制器。请确认已加载 nct6775 / nct6683 模块。",
+            t("未检测到主板风扇控制器。请确认已加载 nct6775 / nct6683 模块。"),
             "muted",
         )
         panel.append(self._fan_empty)
@@ -120,13 +125,13 @@ class FanPage(Gtk.Box):
     def _build_curve(self) -> Gtk.Widget:
         panel = Panel()
         head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        head.append(label("风扇曲线", "section-title"))
-        self._curve_title = label("CPU 风扇 1", "muted")
+        head.append(label(t("风扇曲线"), "section-title"))
+        self._curve_title = label(t("CPU 风扇 1"), "muted")
         head.append(self._curve_title)
         head.append(spacer())
         self._preset_buttons: dict[str, Gtk.Button] = {}
         for name in ("silent", "balanced", "performance", "full"):
-            button = Gtk.Button(label=PRESET_LABELS[name])
+            button = Gtk.Button(label=t(PRESET_LABELS[name]))
             button.add_css_class("preset-button")
             button.connect("clicked", lambda _b, n=name: self._apply_preset(n))
             head.append(button)
@@ -134,15 +139,15 @@ class FanPage(Gtk.Box):
         panel.append(head)
 
         controls = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        controls.append(label("温度来源", "muted"))
-        self._source_dropdown = Gtk.DropDown.new_from_strings(["自动选择"])
+        controls.append(label(t("温度来源"), "muted"))
+        self._source_dropdown = Gtk.DropDown.new_from_strings([t("自动选择")])
         self._source_dropdown.set_hexpand(False)
         self._source_dropdown.connect("notify::selected", self._on_source_changed)
         controls.append(self._source_dropdown)
         controls.append(spacer())
         self._curve_switch = switch(True)
         self._curve_switch.connect("notify::active", self._on_curve_switch)
-        controls.append(label("启用此风扇曲线", "muted"))
+        controls.append(label(t("启用此风扇曲线"), "muted"))
         controls.append(self._curve_switch)
         panel.append(controls)
 
@@ -151,22 +156,24 @@ class FanPage(Gtk.Box):
         panel.append(self._curve)
         panel.append(
             label(
-                "拖动节点调整；双击空白处添加节点，右键节点删除。"
-                "曲线在「跟随 MSI Center 模式」下实时生效。",
+                t(
+                    "拖动节点调整；双击空白处添加节点，右键节点删除。"
+                    "曲线在「跟随 MSI Center 模式」下实时生效。"
+                ),
                 "muted",
             )
         )
         return panel
 
     def _build_gpu_tools(self) -> Gtk.Widget:
-        panel = Panel("显卡风扇工具")
+        panel = Panel(t("显卡风扇工具"))
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
-        row.append(label("零动空间停转技术", "info-name"))
+        row.append(label(t("零动空间停转技术"), "info-name"))
         toggle = switch(False)
         toggle.set_sensitive(False)
         row.append(toggle)
-        row.append(label("散热加速", "info-name"))
-        boost = Gtk.Button(label="开始")
+        row.append(label(t("散热加速"), "info-name"))
+        boost = Gtk.Button(label=t("开始"))
         boost.add_css_class("ghost-button")
         boost.set_sensitive(False)
         row.append(boost)
@@ -176,8 +183,10 @@ class FanPage(Gtk.Box):
         panel.append(row)
         panel.append(
             label(
-                "Linux 下 NVIDIA 风扇控制需要启用 Coolbits，本程序只读取 GPU 风扇占空比；"
-                "机箱风扇请使用上方曲线。",
+                t(
+                    "Linux 下 NVIDIA 风扇控制需要启用 Coolbits，本程序只读取 GPU 风扇占空比；"
+                    "机箱风扇请使用上方曲线。"
+                ),
                 "muted",
             )
         )
@@ -200,7 +209,7 @@ class FanPage(Gtk.Box):
         if len(status_text) > 46:
             status_text = status_text[:44] + "…"
         self._status.set_text(status_text)
-        self._profile_title.set_text(f"配置文件 {state.profile}")
+        self._profile_title.set_text(t("配置文件 {n}", n=state.profile))
         self._profiles.set_active(self._profile_index())
         hint = state.error or permission_hint(state)
         self._banner.set_visible(bool(hint))
@@ -215,17 +224,17 @@ class FanPage(Gtk.Box):
         )
         if state.enabled and self.host.cfg.fan_control_enabled:
             self._mode_hint.set_text(
-                "跟随 MSI Center 模式：已接管 PWM，退出程序时恢复 BIOS 自动。"
+                t("跟随 MSI Center 模式：已接管 PWM，退出程序时恢复 BIOS 自动。")
             )
         elif state.control_reason:
             self._mode_hint.set_text(state.control_reason)
         elif state.writable:
             self._mode_hint.set_text(
-                "BIOS 自动模式：程序只读取转速；点上方按钮可交给本程序控制。"
+                t("BIOS 自动模式：程序只读取转速；点上方按钮可交给本程序控制。")
             )
         else:
             self._mode_hint.set_text(
-                "当前没有可写的风扇通道，只能查看转速；请检查权限或驱动。"
+                t("当前没有可写的风扇通道，只能查看转速；请检查权限或驱动。")
             )
 
         self._sync_fans(state)
@@ -235,9 +244,11 @@ class FanPage(Gtk.Box):
         snapshot = self.host.collector.latest()
         gpu = snapshot.gpu if snapshot else None
         if gpu is not None and gpu.fan is not None:
-            self._gpu_fan_label.set_text(f"GPU 风扇 {gpu.fan:.0f}%")
+            self._gpu_fan_label.set_text(
+                t("GPU 风扇 {percent:.0f}%", percent=gpu.fan)
+            )
         else:
-            self._gpu_fan_label.set_text("未检测到 GPU 风扇")
+            self._gpu_fan_label.set_text(t("未检测到 GPU 风扇"))
 
     def _sync_fans(self, state) -> None:
         signature = tuple(
@@ -273,7 +284,9 @@ class FanPage(Gtk.Box):
         if signature == self._temp_signature:
             return
         self._temp_signature = signature
-        labels = ["自动选择"] + [sensor.label for sensor in state.temps]
+        labels = [t("自动选择")] + [
+            localize_name(sensor.label) for sensor in state.temps
+        ]
         self._syncing = True
         try:
             self._source_dropdown.set_model(Gtk.StringList.new(labels))
@@ -283,10 +296,12 @@ class FanPage(Gtk.Box):
     def _sync_curve(self, state) -> None:
         channel = self._selected_channel
         if channel is None:
-            self._curve_title.set_text("未选择风扇")
+            self._curve_title.set_text(t("未选择风扇"))
             return
         fan = state.fan_map.get(channel)
-        self._curve_title.set_text(fan.label if fan else f"风扇 {channel}")
+        self._curve_title.set_text(
+            localize_name(fan.label) if fan else t("风扇 {channel}", channel=channel)
+        )
         if self._editing:
             return
         if channel != self._curve_channel:
@@ -379,7 +394,7 @@ class FanPage(Gtk.Box):
             self._banner.set_visible(True)
             self._banner.set_text(
                 state.control_reason
-                or "没有可写的风扇通道。请先安装权限规则（设置 → 风扇安全）。"
+                or t("没有可写的风扇通道。请先安装权限规则（设置 → 风扇安全）。")
             )
             return
         self.host.fans.set_enabled(True)
@@ -392,7 +407,7 @@ class FanPage(Gtk.Box):
         if channel is not None:
             self.host.fans.set_curve(channel, self._curve.get_points())
         self.host.fans.refresh()
-        self._status.set_text("已应用风扇设置")
+        self._status.set_text(t("已应用风扇设置"))
 
     def _on_profile_selected(self, index: int) -> None:
         self.host.fans.switch_profile(index + 1)

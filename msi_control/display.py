@@ -16,6 +16,8 @@ import gi
 gi.require_version("Gio", "2.0")
 from gi.repository import Gio, GLib  # noqa: E402
 
+from .i18n import t  # noqa: E402
+
 BUS = "org.gnome.Mutter.DisplayConfig"
 OBJ = "/org/gnome/Mutter/DisplayConfig"
 
@@ -48,7 +50,9 @@ class PanelPower:
                     None,
                 )
             except Exception as exc:  # 非 GNOME / 无 DisplayConfig
-                raise PanelError(f"无法连接 GNOME DisplayConfig：{exc}") from exc
+                raise PanelError(
+                    t("无法连接 GNOME DisplayConfig：{error}", error=exc)
+                ) from exc
         return self._proxy
 
     def state(self):
@@ -57,7 +61,9 @@ class PanelPower:
                 "GetCurrentState", None, Gio.DBusCallFlags.NONE, 5000, None
             ).unpack()
         except GLib.Error as exc:
-            raise PanelError("无法读取 GNOME 显示配置，请检查桌面会话") from exc
+            raise PanelError(
+                t("无法读取 GNOME 显示配置，请检查桌面会话")
+            ) from exc
         if self._auto:
             matches = [
                 spec[0] for spec, _, info in monitors
@@ -65,7 +71,7 @@ class PanelPower:
                 or (spec[1].upper() == "MSI" and spec[2].lower() in ("b921", "0xb921"))
             ]
             if len(matches) != 1:
-                raise PanelError("无法唯一识别 MSI Vision 前屏")
+                raise PanelError(t("无法唯一识别 MSI Vision 前屏"))
             self.connector = matches[0]
         modes: dict[str, str] = {}
         for monitor in monitors:
@@ -94,7 +100,9 @@ class PanelPower:
     def is_enabled(self) -> bool:
         _, monitors, lms, _, _ = self.state()
         if self.connector not in {m[0][0] for m in monitors}:
-            raise PanelError(f"未检测到输出 {self.connector}")
+            raise PanelError(
+                t("未检测到输出 {connector}", connector=self.connector)
+            )
         return self.connector in self.active(lms)
 
     def _apply(self, payload) -> None:
@@ -107,7 +115,9 @@ class PanelPower:
                 "ApplyMonitorsConfig", params, Gio.DBusCallFlags.NONE, 8000, None
             )
         except Exception as exc:
-            raise PanelError(f"应用显示配置失败：{exc}") from exc
+            raise PanelError(
+                t("应用显示配置失败：{error}", error=exc)
+            ) from exc
 
     # ------------------------------------------------------------ 备份
     @staticmethod
@@ -135,7 +145,9 @@ class PanelPower:
     def disable(self) -> None:
         _, monitors, lms, _, modes = self.state()
         if self.connector not in {m[0][0] for m in monitors}:
-            raise PanelError(f"找不到输出 {self.connector}")
+            raise PanelError(
+                t("找不到输出 {connector}", connector=self.connector)
+            )
         if self.connector not in self.active(lms):
             return
 
@@ -168,7 +180,7 @@ class PanelPower:
             if kept:
                 payload.append((x, y, scale, transform, primary, kept))
         if not payload:
-            raise PanelError("拒绝执行：会关闭所有显示器")
+            raise PanelError(t("拒绝执行：会关闭所有显示器"))
         self._apply(payload)
 
     def enable(self) -> None:
@@ -177,10 +189,12 @@ class PanelPower:
             return
         _, monitors, lms, _, _ = self.state()
         if backup.get("connector") != self.connector:
-            raise PanelError("备份与目标显示器不匹配")
+            raise PanelError(t("备份与目标显示器不匹配"))
         present = {monitor[0][0] for monitor in monitors}
         if self.connector not in present:
-            raise PanelError(f"未检测到输出 {self.connector}")
+            raise PanelError(
+                t("未检测到输出 {connector}", connector=self.connector)
+            )
         modes = backup.get("modes", {})
 
         payload = []
@@ -202,20 +216,20 @@ class PanelPower:
                     )
                 )
         if not payload:
-            raise PanelError("备份已失效（显示器不在了）")
+            raise PanelError(t("备份已失效（显示器不在了）"))
         self._apply(payload)
         self.clear_backup()
 
     def status_text(self) -> str:
         if not self.available():
-            return f"未检测到 {self.connector}"
-        return "前屏显示：已开启" if self.is_enabled() else "前屏显示：已关闭"
+            return t("未检测到 {connector}", connector=self.connector)
+        return t("前屏显示：已开启") if self.is_enabled() else t("前屏显示：已关闭")
 
     def describe(self) -> str:
         try:
             _, monitors, lms, _props, modes = self.state()
         except Exception as exc:
-            return f"无法读取显示状态：{exc}"
+            return t("无法读取显示状态：{error}", error=exc)
         active = self.active(lms)
         lines = []
         for monitor in monitors:
@@ -228,4 +242,4 @@ class PanelPower:
                 f"  {connector:8s} {vendor} {product}{suffix}  [{state}] "
                 f"mode={modes.get(connector, '-')}"
             )
-        return "\n".join(lines) or "（未检测到显示器）"
+        return "\n".join(lines) or t("（未检测到显示器）")

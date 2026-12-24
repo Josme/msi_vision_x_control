@@ -7,6 +7,8 @@ import os
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
+from .i18n import normalize_language
+
 DASHBOARD_PAGES = {"overview": "性能概览", "trends": "实时趋势", "clock": "时钟"}
 
 
@@ -63,7 +65,8 @@ class Config:
     fan_min_percent: int = 18
     fan_hysteresis: int = 2
 
-    # --- 窗口 ---
+    # --- 界面 ---
+    language: str = "zh"  # zh / en，界面语言
     window_width: int = 1280
     window_height: int = 840
 
@@ -122,6 +125,7 @@ class Config:
         cfg.panel_brightness = max(0, min(100, int(cfg.panel_brightness)))
         if not 0 <= cfg.panel_restore_raw <= 255:
             cfg.panel_restore_raw = 0
+        cfg.language = normalize_language(cfg.language)
         cfg.window_width = max(900, min(4000, int(cfg.window_width)))
         cfg.window_height = max(600, min(3000, int(cfg.window_height)))
         return cfg

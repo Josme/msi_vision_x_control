@@ -7,6 +7,7 @@ OpenRGB 目前不认识 1462:921b，所以机箱灯光走自研直连；同时�
 
 from __future__ import annotations
 
+from ..i18n import get_language, t
 from .client import OpenRGBClient, OpenRGBError
 from .msi761 import Msi761Controller
 from .protocol import Color, Device
@@ -56,10 +57,14 @@ class HybridClient:
     def status_text(self) -> str:
         parts: list[str] = []
         if self.msi.devices:
-            parts.append("MSI 直连（Nuvoton）")
+            parts.append(t("MSI 直连（Nuvoton）"))
         if self.rgb.connected:
             parts.append(f"OpenRGB ×{len(self.rgb.devices)}")
-        return "已连接 " + " + ".join(parts) if parts else "未连接"
+        return (
+            t("已连接 {parts}", parts=" + ".join(parts))
+            if parts
+            else t("未连接")
+        )
 
     def connect(self) -> "HybridClient":
         self.close()
@@ -84,11 +89,12 @@ class HybridClient:
 
         self._rebuild()
         if not self.devices:
-            raise OpenRGBError(
-                "未发现可控灯控设备：" + "；".join(errors)
-                if errors
-                else "未发现可控灯控设备"
-            )
+            if errors:
+                sep = "; " if get_language() == "en" else "；"
+                raise OpenRGBError(
+                    t("未发现可控灯控设备：{errors}", errors=sep.join(errors))
+                )
+            raise OpenRGBError(t("未发现可控灯控设备"))
         self.protocol = self.rgb.protocol if self.rgb.connected else 0
         return self
 
@@ -130,7 +136,7 @@ class HybridClient:
             return self.msi
         if self.rgb.connected:
             return self.rgb
-        raise OpenRGBError("设备不属于任何已连接后端")
+        raise OpenRGBError(t("设备不属于任何已连接后端"))
 
     def set_custom_mode(self, device: Device) -> None:
         self._route(device).set_custom_mode(device)

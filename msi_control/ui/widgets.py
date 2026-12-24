@@ -19,6 +19,7 @@ gi.require_version("Graphene", "1.0")
 from gi.repository import Gdk, Graphene, Gsk, Gtk  # noqa: E402
 
 from ..fan import FanChannel, FanCurve  # noqa: E402
+from ..i18n import format_date, localize_name, t  # noqa: E402
 from ..lighting.protocol import hex_to_rgb  # noqa: E402
 from ..stats import Snapshot  # noqa: E402
 
@@ -84,9 +85,9 @@ def set_button_color(button: Gtk.ColorDialogButton, hex_color: str) -> None:
 
 
 def color_button(
-    initial_hex: str, on_changed=None, title: str = "选择颜色"
+    initial_hex: str, on_changed=None, title: str | None = None
 ) -> Gtk.ColorDialogButton:
-    dialog = Gtk.ColorDialog(title=title, with_alpha=False)
+    dialog = Gtk.ColorDialog(title=title or t("选择颜色"), with_alpha=False)
     try:
         button = Gtk.ColorDialogButton(dialog=dialog)
     except TypeError:  # 兼容旧版 PyGObject
@@ -893,7 +894,7 @@ class FanCard(Gtk.Box):
         button.set_hexpand(True)
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self._name = label("风扇", "fan-name")
+        self._name = label(t("风扇"), "fan-name")
         self._duty = label("--", "fan-unit", xalign=1.0)
         top.append(self._name)
         top.append(spacer())
@@ -918,13 +919,15 @@ class FanCard(Gtk.Box):
 
     def set_data(self, fan: FanChannel, duty: int | None, selected: bool) -> None:
         self.channel = fan.channel
-        self._name.set_text(fan.label)
+        self._name.set_text(localize_name(fan.label))
         self._rpm.set_text(str(fan.rpm) if fan.rpm else "--")
         percent = duty if duty is not None else fan.percent
         if not fan.writable:
-            self._duty.set_text("只读")
+            self._duty.set_text(t("只读"))
         else:
-            self._duty.set_text(f"{percent}%" if percent is not None else "自动")
+            self._duty.set_text(
+                f"{percent}%" if percent is not None else t("自动")
+            )
         self._bar.set_fraction((percent or 0) / 100.0)
         if selected:
             self.add_css_class("selected")
@@ -959,7 +962,7 @@ class FeatureCard(Gtk.Button):
         desc.set_vexpand(True)
         content.append(desc)
         footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        open_label = label("打开", "feature-open")
+        open_label = label(t("打开"), "feature-open")
         footer.append(open_label)
         footer.append(icon("go-next-symbolic", 14, "muted"))
         footer.append(spacer())
@@ -1330,7 +1333,7 @@ class DashboardPreview(Gtk.Box):
         self.append(clock)
 
         self._ring = RingGauge(
-            caption="CPU 温度",
+            caption=t("CPU 温度"),
             size="preview",
             color=accent,
             unit="°C",
@@ -1342,14 +1345,14 @@ class DashboardPreview(Gtk.Box):
 
         tiles = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         tiles.set_homogeneous(True)
-        self._cpu_tile = self._preview_tile(tiles, "CPU 负载")
-        self._ram_tile = self._preview_tile(tiles, "内存")
+        self._cpu_tile = self._preview_tile(tiles, t("CPU 负载"))
+        self._ram_tile = self._preview_tile(tiles, t("内存"))
         self.append(tiles)
 
         tiles2 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         tiles2.set_homogeneous(True)
-        self._net_tile = self._preview_tile(tiles2, "网络")
-        self._fan_tile = self._preview_tile(tiles2, "风扇")
+        self._net_tile = self._preview_tile(tiles2, t("网络"))
+        self._fan_tile = self._preview_tile(tiles2, t("风扇"))
         self.append(tiles2)
         flex = Gtk.Box()
         flex.set_vexpand(True)
@@ -1370,9 +1373,8 @@ class DashboardPreview(Gtk.Box):
     def update(self, snapshot: Snapshot | None, now=None) -> None:
         moment = now or time.localtime()
         self._time.set_text(time.strftime("%H:%M", moment))
-        weekdays = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
         self._date.set_text(
-            f"{moment.tm_mon} 月 {moment.tm_mday} 日 · {weekdays[moment.tm_wday]}"
+            format_date(moment.tm_mon, moment.tm_mday, moment.tm_wday)
         )
         if snapshot is None:
             return
@@ -1380,7 +1382,7 @@ class DashboardPreview(Gtk.Box):
         self._ring.set_value(
             f"{temp:.0f}" if temp is not None else "--",
             (temp or 0.0) / 100.0,
-            caption="CPU 温度",
+            caption=t("CPU 温度"),
         )
         self._cpu_tile.set_text(f"{snapshot.cpu_util:.0f}%")
         self._ram_tile.set_text(f"{snapshot.ram_percent:.0f}%")

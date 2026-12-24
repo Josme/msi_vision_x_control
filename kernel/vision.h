@@ -5,13 +5,17 @@
 #define VISION_PAGE  0x0d
 #define VISION_INDEX 0x06
 
-static bool vision_supported(struct nct6683_data *data)
+static int vision_customer_id = -1;
+module_param(vision_customer_id, int, 0444);
+
+static bool vision_probe(struct nct6683_data *data)
 {
 	if (data->kind != nct6687 || data->addr != 0xa24 ||
 	    !dmi_match(DMI_BOARD_NAME, "MS-B921") ||
 	    !dmi_match(DMI_PRODUCT_NAME, "MEG Z890 Vision X AI 2nd (MS-B921)"))
 		return false;
 
+	vision_customer_id = data->customer_id;
 	/* MSI customer IDs in upstream nct6683, including newer firmware. */
 	switch (data->customer_id) {
 	case 0x200:

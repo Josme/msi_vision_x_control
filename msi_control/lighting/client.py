@@ -9,6 +9,7 @@ import time
 from dataclasses import replace
 from typing import Iterable
 
+from ..i18n import t
 from .protocol import (
     DEFAULT_HOST,
     DEFAULT_PORT,
@@ -48,7 +49,7 @@ def _recv_exact(sock: socket.socket, size: int) -> bytes:
     while len(chunks) < size:
         chunk = sock.recv(size - len(chunks))
         if not chunk:
-            raise OpenRGBError("OpenRGB 服务器关闭了连接")
+            raise OpenRGBError(t("OpenRGB 服务器关闭了连接"))
         chunks += chunk
     return bytes(chunks)
 
@@ -93,8 +94,13 @@ class OpenRGBClient:
                 )
             except OSError as exc:
                 raise OpenRGBError(
-                    f"无法连接 OpenRGB SDK {self.host}:{self.port}（{exc}）。"
-                    "请确认已运行 `openrgb --server`。"
+                    t(
+                        "无法连接 OpenRGB SDK {host}:{port}（{error}）。"
+                        "请确认已运行 `openrgb --server`。",
+                        host=self.host,
+                        port=self.port,
+                        error=exc,
+                    )
                 ) from exc
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             sock.settimeout(self.timeout)
@@ -131,12 +137,12 @@ class OpenRGBClient:
     # ------------------------------------------------------------ 底层收发
     def _send(self, packet_id: int, payload: bytes = b"", device_id: int = 0) -> None:
         if self._sock is None:
-            raise OpenRGBError("尚未连接 OpenRGB 服务器")
+            raise OpenRGBError(t("尚未连接 OpenRGB 服务器"))
         self._sock.sendall(make_header(device_id, packet_id, len(payload)) + payload)
 
     def _read_packet(self, deadline: float) -> tuple[int, int, bytes]:
         if self._sock is None:
-            raise OpenRGBError("尚未连接 OpenRGB 服务器")
+            raise OpenRGBError(t("尚未连接 OpenRGB 服务器"))
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise socket.timeout()
@@ -144,10 +150,12 @@ class OpenRGBClient:
 
         magic = _recv_exact(self._sock, 4)
         if magic != MAGIC:
-            raise OpenRGBError("收到非法数据（magic 不是 ORGB），连接可能已损坏")
+            raise OpenRGBError(
+                t("收到非法数据（magic 不是 ORGB），连接可能已损坏")
+            )
         device_id, packet_id, size = struct.unpack("<III", _recv_exact(self._sock, 12))
         if size > MAX_PACKET_SIZE:
-            raise OpenRGBError(f"数据包过大：{size} 字节")
+            raise OpenRGBError(t("数据包过大：{size} 字节", size=size))
         data = _recv_exact(self._sock, size) if size else b""
         return device_id, packet_id, data
 
@@ -192,7 +200,7 @@ class OpenRGBClient:
         with self._lock:
             data = self._request(PKT_CONTROLLER_COUNT, b"", 0)
             if len(data) < 4:
-                raise OpenRGBError("控制器数量应答异常")
+                raise OpenRGBError(t("控制器数量应答异常"))
             count = struct.unpack("<I", data[:4])[0]
             devices: list[Device] = []
             for index in range(count):
@@ -207,7 +215,7 @@ class OpenRGBClient:
         for dev in self.devices:
             if dev.index == index:
                 return dev
-        raise OpenRGBError(f"设备 {index} 不存在")
+        raise OpenRGBError(t("设备 {index} 不存在", index=index))
 
     # ------------------------------------------------------------ 常规写入
     # 注意：写操作在协议 0~5 下服务器不回应答（协议 6+ 才发 ACK），
@@ -247,7 +255,9 @@ class OpenRGBClient:
         """切换/更新模式。``UPDATEMODE`` 需要回传完整的 Mode 描述。"""
         with self._lock:
             if not (0 <= mode_index < len(device.modes)):
-                raise OpenRGBError(f"模式下标越界：{mode_index}")
+                raise OpenRGBError(
+                    t("模式下标越界：{index}", index=mode_index)
+                )
             mode = replace(device.modes[mode_index])
             if brightness is not None:
                 mode.brightness = max(
@@ -276,7 +286,7 @@ class OpenRGBClient:
         """把所有灯珠刷成同一颜色（需设备处于 Direct 模式）。"""
         count = led_count_of(device)
         if count <= 0:
-            raise OpenRGBError("设备没有可控制的灯珠")
+            raise OpenRGBError(t("设备没有可控制的灯珠"))
         self.update_leds(device, [color] * count)
 
     def set_zone_color(self, device: Device, zone_index: int, color: Color) -> None:

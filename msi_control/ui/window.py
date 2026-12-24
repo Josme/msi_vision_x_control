@@ -14,6 +14,7 @@ from .. import APP_NAME, __version__  # noqa: E402
 from ..config import Config  # noqa: E402
 from ..display import PanelError, PanelPower  # noqa: E402
 from ..fan import FanService  # noqa: E402
+from ..i18n import normalize_language, set_language, t  # noqa: E402
 from ..lighting.service import LightingService  # noqa: E402
 from ..stats import StatsCollector  # noqa: E402
 from .dashboard import DashboardWindow  # noqa: E402
@@ -55,6 +56,7 @@ class ControlWindow(Gtk.ApplicationWindow):
         self._timers: dict[str, int] = {}
         self._poll_id = 0
         self._panel_next_check = 0.0
+        self._skip_shutdown_cleanup = False
 
         self.set_default_size(cfg.window_width, cfg.window_height)
         self.add_css_class("msi-root")
@@ -83,17 +85,17 @@ class ControlWindow(Gtk.ApplicationWindow):
         nav.add_css_class("nav-bar")
         tabs = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
         self._overview_tab = NavTab(
-            "性能概览",
+            t("性能概览"),
             "utilities-system-monitor-symbolic",
             lambda: self.navigate("overview"),
         )
         self._features_tab = NavTab(
-            "功能",
+            t("功能"),
             "applications-graphics-symbolic",
             lambda: self.navigate("hub"),
         )
         self._settings_tab = NavTab(
-            "设置",
+            t("设置"),
             "emblem-system-symbolic",
             lambda: self.navigate("settings"),
         )
@@ -105,15 +107,17 @@ class ControlWindow(Gtk.ApplicationWindow):
         actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         actions.set_margin_end(12)
         actions.append(
-            self._top_icon("view-grid-symbolic", "功能集", lambda: self.navigate("hub"))
-        )
-        actions.append(
             self._top_icon(
-                "emblem-system-symbolic", "设置", lambda: self.navigate("settings")
+                "view-grid-symbolic", t("功能集"), lambda: self.navigate("hub")
             )
         )
         actions.append(
-            self._top_icon("avatar-default-symbolic", "关于", self._show_about)
+            self._top_icon(
+                "emblem-system-symbolic", t("设置"), lambda: self.navigate("settings")
+            )
+        )
+        actions.append(
+            self._top_icon("avatar-default-symbolic", t("关于"), self._show_about)
         )
         nav.set_end_widget(actions)
         content_root.append(nav)
@@ -202,7 +206,9 @@ class ControlWindow(Gtk.ApplicationWindow):
                 try:
                     refresh()
                 except Exception as exc:  # 页面刷新异常不应终止主循环
-                    log.debug("页面刷新失败：%s", exc)
+                    log.debug(
+                        "%s", t("页面刷新失败：{error}", error=exc)
+                    )
         return True
 
     def show_toast(self, message: str) -> None:
@@ -284,8 +290,10 @@ class ControlWindow(Gtk.ApplicationWindow):
         dialog.set_program_name(APP_NAME)
         dialog.set_version(__version__)
         dialog.set_comments(
-            "MSI Center 风格的 Linux 控制器：\n"
-            "Mystic Light 灯效、hwmon 风扇曲线、1080×1920 副屏仪表盘。"
+            t(
+                "MSI Center 风格的 Linux 控制器：\n"
+                "Mystic Light 灯效、hwmon 风扇曲线、1080×1920 副屏仪表盘。"
+            )
         )
         dialog.set_license_type(Gtk.License.MIT_X11)
         dialog.set_website("https://github.com/Josme/msi_vision_x_control")
@@ -307,7 +315,7 @@ class ControlWindow(Gtk.ApplicationWindow):
         monitor = pick_monitor(self.cfg)
         windowed = self.get_application().windowed
         if monitor is None and not windowed:
-            self.show_toast("未找到副屏，请连接设备或手动选择目标显示器")
+            self.show_toast(t("未找到副屏，请连接设备或手动选择目标显示器"))
             return
         self._dashboard = DashboardWindow(
             self.get_application(),
@@ -339,6 +347,23 @@ class ControlWindow(Gtk.ApplicationWindow):
         if self._dashboard is not None:
             self._dashboard.apply_interval(seconds)
 
+    def change_language(self, language: str) -> None:
+        """Persist and apply a new UI language, then rebuild the window."""
+        code = normalize_language(language)
+        if code == self.cfg.language:
+            return
+        self.cfg.language = code
+        set_language(code)
+        self.cfg.save()
+        self.fans.refresh()
+        self.service.refresh()
+        self.backlight.refresh()
+        self.panel_backlight.refresh()
+        app = self.get_application()
+        rebuild = getattr(app, "rebuild_window", None)
+        if callable(rebuild):
+            GLib.idle_add(lambda: rebuild("settings"))
+
     # ------------------------------------------------------------ 关闭
     def _on_close_request(self, *_args) -> bool:
         if self._poll_id:
@@ -348,11 +373,12 @@ class ControlWindow(Gtk.ApplicationWindow):
             GLib.source_remove(source)
         self._timers.clear()
         self.close_dashboard()
-        try:
-            if not self.panel.is_enabled():
-                self.panel.enable()
-        except PanelError:
-            pass
+        if not self._skip_shutdown_cleanup:
+            try:
+                if not self.panel.is_enabled():
+                    self.panel.enable()
+            except PanelError:
+                pass
         self.cfg.window_width = self.get_width()
         self.cfg.window_height = self.get_height()
         self.cfg.save()

@@ -13,6 +13,8 @@ from __future__ import annotations
 import struct
 from dataclasses import dataclass, field
 
+from ..i18n import t
+
 MAGIC = b"ORGB"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 6742
@@ -141,7 +143,11 @@ class Reader:
     def take(self, size: int) -> bytes:
         if size < 0 or self._pos + size > len(self._data):
             raise ProtocolError(
-                f"数据不足：需要 {size} 字节，仅剩 {self.remaining} 字节"
+                t(
+                    "数据不足：需要 {needed} 字节，仅剩 {remaining} 字节",
+                    needed=size,
+                    remaining=self.remaining,
+                )
             )
         chunk = self._data[self._pos : self._pos + size]
         self._pos += size
@@ -407,7 +413,7 @@ def parse_device(device_id: int, payload: bytes, protocol: int) -> Device:
     """解析 ``REQUEST_CONTROLLER_DATA`` 的应答。"""
     reader = Reader(payload)
     if reader.remaining < 4:
-        raise ProtocolError("控制器数据为空")
+        raise ProtocolError(t("控制器数据为空"))
     data_size = reader.u32()
     if data_size < 4 or data_size > len(payload):
         # 服务器偶尔会把 data_size 算成「不含自身」，做一下兼容

@@ -26,11 +26,12 @@ import queue
 import re
 import threading
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
 from .config import Config
+from .i18n import t
 
 _PWM_RE = re.compile(r"^pwm(\d+)$")
 _FAN_RE = re.compile(r"^fan(\d+)_input$")
@@ -282,7 +283,7 @@ class FanState:
     enabled: bool = False
     available: bool = False
     writable: bool = False
-    status: str = "正在检测风扇…"
+    status: str = field(default_factory=lambda: t("正在检测风扇…"))
     error: str = ""
     control_reason: str = ""
     profile: str = "1"
@@ -347,13 +348,13 @@ def _dmi_board_name() -> str:
 def _no_controller_hint() -> str:
     board = _dmi_board_name()
     if any(token in board.upper() for token in ("MS-B921", "Z890")):
-        return (
+        return t(
             "未找到风扇控制器。该 MSI Z890 平台使用 NCT6687D-R；"
             "Ubuntu 24.04 的 nct6683 可能不认识它，可先尝试"
             "`sudo modprobe nct6683 force=1` 做只读监控。"
             "写 PWM 需要带 MSI 风扇控制补丁的新内核。"
         )
-    return "未找到主板风扇控制器（请加载 nct6775 或 nct6683 模块）"
+    return t("未找到主板风扇控制器（请加载 nct6775 或 nct6683 模块）")
 
 
 class HwmonBackend:
@@ -382,7 +383,9 @@ class HwmonBackend:
         try:
             candidates = sorted(self.root.glob("hwmon*"))
         except OSError as exc:
-            return FanSnapshot(error=f"无法读取 {self.root}：{exc}")
+            return FanSnapshot(
+                error=t("无法读取 {root}：{error}", root=self.root, error=exc)
+            )
 
         best: Path | None = None
         best_chip = ""
@@ -430,7 +433,7 @@ class HwmonBackend:
         if self._path is None:
             self.detect()
         if self._path is None:
-            raise FanError("未找到主板风扇控制器")
+            raise FanError(t("未找到主板风扇控制器"))
         return self._path
 
     # ------------------------------------------------------------ 读取
@@ -514,11 +517,11 @@ class HwmonBackend:
     def _control_reason(self, path: Path, fans: list[FanChannel]) -> str:
         """解释为什么不能写 PWM；驱动只读和权限不足要分开提示。"""
         if not fans:
-            return "没有发现 fan/pwm 通道。"
+            return t("没有发现 fan/pwm 通道。")
         if any(fan.writable for fan in fans):
             return ""
         if not any(fan.pwm is not None for fan in fans):
-            return "内核没有暴露 pwm 控制节点，只能监控转速。"
+            return t("内核没有暴露 pwm 控制节点，只能监控转速。")
 
         has_enable = any(
             (path / f"pwm{fan.channel}_enable").is_file()
@@ -528,16 +531,16 @@ class HwmonBackend:
         chip = (self._chip or "").lower()
         if chip.startswith(("nct6683", "nct6686", "nct6687")):
             if not has_enable:
-                return (
+                return t(
                     "NCT6687D 在当前内核上是只读监控：驱动没有 pwmN_enable。"
                     "Ubuntu 24.04 的 nct6683 尚未包含 MSI 风扇控制补丁；"
                     "请继续使用 BIOS 风扇曲线，或换用带该补丁的新内核。"
                 )
-            return (
+            return t(
                 "pwmN 节点存在但只读：可能是内核驱动未开放手动模式，"
                 "或当前用户没有 msi-fan 组权限。"
             )
-        return "pwmN 节点只读：请检查风扇权限规则或驱动是否支持手动调速。"
+        return t("pwmN 节点只读：请检查风扇权限规则或驱动是否支持手动调速。")
 
     # ------------------------------------------------------------ 写入
     def _write(self, path: Path, value: int) -> None:
@@ -545,16 +548,23 @@ class HwmonBackend:
             path.write_text(f"{int(value)}\n", encoding="ascii")
         except PermissionError as exc:
             raise FanError(
-                "没有风扇写权限：请运行 ./install.sh 安装风扇权限规则，或把当前用户加入 msi-fan 组"
+                t(
+                    "没有风扇写权限：请运行 ./install.sh 安装风扇权限规则，"
+                    "或把当前用户加入 msi-fan 组"
+                )
             ) from exc
         except OSError as exc:
-            raise FanError(f"写入 {path.name} 失败：{exc}") from exc
+            raise FanError(
+                t("写入 {name} 失败：{error}", name=path.name, error=exc)
+            ) from exc
 
     def set_percent(self, channel: int, percent: int) -> None:
         path = self._ensure()
         pwm_path = path / f"pwm{channel}"
         if not pwm_path.is_file():
-            raise FanError(f"风扇通道 {channel} 不支持手动调速")
+            raise FanError(
+                t("风扇通道 {channel} 不支持手动调速", channel=channel)
+            )
 
         enable_path = path / f"pwm{channel}_enable"
         if enable_path.is_file():
@@ -765,9 +775,12 @@ class FanService:
                 try:
                     task()
                 except FanError as exc:
-                    self._update(error=str(exc), status="风扇操作失败")
+                    self._update(error=str(exc), status=t("风扇操作失败"))
                 except Exception as exc:  # 兜底，工作线程不能退出
-                    self._update(error=f"{type(exc).__name__}: {exc}", status="风扇服务异常")
+                    self._update(
+                        error=f"{type(exc).__name__}: {exc}",
+                        status=t("风扇服务异常"),
+                    )
                 continue
             if time.monotonic() < next_tick:
                 continue
@@ -775,7 +788,10 @@ class FanService:
             try:
                 self._do_tick()
             except Exception as exc:
-                self._update(error=f"{type(exc).__name__}: {exc}", status="风扇服务异常")
+                self._update(
+                    error=f"{type(exc).__name__}: {exc}",
+                    status=t("风扇服务异常"),
+                )
 
     def _with_cpu_temp(self, snapshot: FanSnapshot) -> tuple[TempSensor, ...]:
         temps = list(snapshot.temps)
@@ -860,21 +876,24 @@ class FanService:
         if error:
             return error
         if not snapshot.available:
-            return snapshot.error or "未检测到主板风扇控制器"
+            return snapshot.error or t("未检测到主板风扇控制器")
         if not snapshot.controllable:
             if snapshot.control_reason:
-                if "只读" in snapshot.control_reason:
-                    return "只读监控：当前内核不支持 MSI 风扇 PWM 写入"
-                return "只读监控：没有可写的风扇通道"
-            return "已检测到风扇，但没有手动调速通道（权限或驱动限制）"
+                reason = snapshot.control_reason.casefold()
+                if "只读" in snapshot.control_reason or "read-only" in reason:
+                    return t("只读监控：当前内核不支持 MSI 风扇 PWM 写入")
+                return t("只读监控：没有可写的风扇通道")
+            return t("已检测到风扇，但没有手动调速通道（权限或驱动限制）")
         if self._write_blocked:
-            return "风扇写权限不足，已暂停手动控制"
+            return t("风扇写权限不足，已暂停手动控制")
         if self.cfg.fan_control_enabled:
-            return (
-                f"已接管 {len(snapshot.controllable)} 个风扇 · {snapshot.chip} · "
-                f"每 {self._interval:.1f}s 更新"
+            return t(
+                "已接管 {count} 个风扇 · {chip} · 每 {interval:.1f}s 更新",
+                count=len(snapshot.controllable),
+                chip=snapshot.chip,
+                interval=self._interval,
             )
-        return f"BIOS 自动模式 · {snapshot.chip}"
+        return t("BIOS 自动模式 · {chip}", chip=snapshot.chip)
 
     # ------------------------------------------------------------ 曲线
     def curve_for(self, channel: int, snapshot: FanSnapshot | None = None) -> FanCurve:
@@ -1030,19 +1049,23 @@ class FanService:
 
 
 def permission_hint(state: FanState) -> str:
+    hint = t(
+        "运行 ./install.sh 安装风扇权限规则；或手动执行：\n"
+        "  sudo sh ./packaging/msi-fan-permissions"
+    )
     if state.control_reason:
-        if "权限" in state.control_reason or "msi-fan" in state.control_reason:
-            return (
-                f"{state.control_reason}\n"
-                "运行 ./install.sh 安装风扇权限规则；或手动执行：\n"
-                "  sudo sh ./packaging/msi-fan-permissions"
-            )
+        reason = state.control_reason.casefold()
+        if (
+            "权限" in state.control_reason
+            or "msi-fan" in reason
+            or "permission" in reason
+        ):
+            return f"{state.control_reason}\n{hint}"
         return state.control_reason
-    if state.error and "权限" in state.error:
-        return (
-            "运行 ./install.sh 安装风扇权限规则；或手动执行：\n"
-            "  sudo sh ./packaging/msi-fan-permissions"
-        )
+    if state.error:
+        error = state.error.casefold()
+        if "权限" in state.error or "permission" in error:
+            return hint
     if state.available and not state.writable:
-        return "当前用户没有 pwm 写权限，只能查看转速。"
+        return t("当前用户没有 pwm 写权限，只能查看转速。")
     return ""

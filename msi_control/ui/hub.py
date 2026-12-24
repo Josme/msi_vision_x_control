@@ -9,6 +9,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk  # noqa: E402
 
+from ..i18n import t  # noqa: E402
 from .widgets import (  # noqa: E402
     FeatureCard,
     StatusChip,
@@ -31,8 +32,8 @@ class HubPage(Gtk.Box):
         root = page_root()
         root.append(
             page_header(
-                "功能",
-                "MSI Center · 灯光、散热与副屏控制",
+                t("功能"),
+                t("MSI Center · 灯光、散热与副屏控制"),
             )
         )
 
@@ -42,15 +43,17 @@ class HubPage(Gtk.Box):
         hero.append(label("MEG Z890 VISION X AI 2nd", "section-title"))
         hero.append(
             label(
-                "Linux 原生控制中心 · 通过 HID / OpenRGB 控制灯效，"
-                "通过 hwmon 控制风扇，并在前置副屏显示实时仪表盘。",
+                t(
+                    "Linux 原生控制中心 · 通过 HID / OpenRGB 控制灯效，"
+                    "通过 hwmon 控制风扇，并在前置副屏显示实时仪表盘。"
+                ),
                 "muted",
             )
         )
         chips = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=26)
-        self._light_chip = StatusChip("灯光：检测中", "warn")
-        self._fan_chip = StatusChip("风扇：检测中", "warn")
-        self._display_chip = StatusChip("副屏：未打开", "warn")
+        self._light_chip = StatusChip(t("灯光：检测中"), "warn")
+        self._fan_chip = StatusChip(t("风扇：检测中"), "warn")
+        self._display_chip = StatusChip(t("副屏：未打开"), "warn")
         chips.append(self._light_chip)
         chips.append(self._fan_chip)
         chips.append(self._display_chip)
@@ -60,9 +63,9 @@ class HubPage(Gtk.Box):
         root.append(hero_frame)
 
         section = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        section.append(label("已安装功能", "section-title"))
+        section.append(label(t("已安装功能"), "section-title"))
         section.append(spacer())
-        section.append(label("点击卡片进入设置", "muted"))
+        section.append(label(t("点击卡片进入设置"), "muted"))
         root.append(section)
 
         grid = Gtk.FlowBox()
@@ -76,27 +79,27 @@ class HubPage(Gtk.Box):
 
         grid.append(
             FeatureCard(
-                "炫光灯效",
+                t("炫光灯效"),
                 "Mystic Light",
-                "控制主板与内存的 RGB 灯效、分区颜色、亮度与动态效果。",
+                t("控制主板与内存的 RGB 灯效、分区颜色、亮度与动态效果。"),
                 "applications-graphics-symbolic",
                 lambda: self.host.navigate("lighting"),
             )
         )
         grid.append(
             FeatureCard(
-                "酷冷指南",
+                t("酷冷指南"),
                 "Cooling Wizard",
-                "查看 CPU、水泵与系统风扇转速，在 BIOS 自动与自定义曲线之间切换。",
+                t("查看 CPU、水泵与系统风扇转速，在 BIOS 自动与自定义曲线之间切换。"),
                 "weather-windy-symbolic",
                 lambda: self.host.navigate("fan"),
             )
         )
         grid.append(
             FeatureCard(
-                "AI HMI 副屏",
+                t("AI HMI 副屏"),
                 "Vision X Display",
-                "管理 1080×1920 副屏仪表盘、显示器亮度与前屏电源。",
+                t("管理 1080×1920 副屏仪表盘、显示器亮度与前屏电源。"),
                 "video-display-symbolic",
                 lambda: self.host.navigate("display"),
             )
@@ -105,11 +108,13 @@ class HubPage(Gtk.Box):
 
         tip = vbox(spacing=4)
         tip.add_css_class("panel")
-        tip.append(label("提示", "card-title"))
+        tip.append(label(t("提示"), "card-title"))
         tip.append(
             label(
-                "灯光与风扇设置都会即时生效；风扇首次使用需要安装权限规则，"
-                "可在「设置 → 风扇安全」中查看状态。",
+                t(
+                    "灯光与风扇设置都会即时生效；风扇首次使用需要安装权限规则，"
+                    "可在「设置 → 风扇安全」中查看状态。"
+                ),
                 "muted",
             )
         )
@@ -124,27 +129,31 @@ class HubPage(Gtk.Box):
         state = self.host.service.state()
         if state.connected:
             devices = len(state.devices)
+            mode = t("模拟设备") if state.simulating else t("已连接")
             self._light_chip.set(
-                f"灯光：{'模拟设备' if state.simulating else '已连接'}"
-                f" · {devices} 台设备",
+                t("灯光：{mode} · {count} 台设备", mode=mode, count=devices),
                 "ok",
             )
         else:
-            self._light_chip.set("灯光：未连接", "err")
+            self._light_chip.set(t("灯光：未连接"), "err")
 
         fan_state = self.host.fans.state()
         if fan_state.enabled:
             self._fan_chip.set(
-                f"风扇：已接管 {len(fan_state.controllable)} 个通道", "ok"
+                t(
+                    "风扇：已接管 {count} 个通道",
+                    count=len(fan_state.controllable),
+                ),
+                "ok",
             )
         elif fan_state.available and fan_state.writable:
-            self._fan_chip.set("风扇：BIOS 自动模式", "ok")
+            self._fan_chip.set(t("风扇：BIOS 自动模式"), "ok")
         elif fan_state.available:
-            self._fan_chip.set("风扇：仅监控", "warn")
+            self._fan_chip.set(t("风扇：仅监控"), "warn")
         else:
-            self._fan_chip.set("风扇：未检测到控制器", "warn")
+            self._fan_chip.set(t("风扇：未检测到控制器"), "warn")
 
         if self.host.dashboard_open:
-            self._display_chip.set("副屏：仪表盘运行中", "ok")
+            self._display_chip.set(t("副屏：仪表盘运行中"), "ok")
         else:
-            self._display_chip.set("副屏：未打开", "warn")
+            self._display_chip.set(t("副屏：未打开"), "warn")

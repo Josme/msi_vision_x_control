@@ -8,6 +8,7 @@ gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk  # noqa: E402
 
 from ..config import Config  # noqa: E402
+from ..i18n import t  # noqa: E402
 
 
 def list_monitors() -> list[Gdk.Monitor]:
@@ -26,12 +27,16 @@ def list_monitors() -> list[Gdk.Monitor]:
 def monitor_label(monitor: Gdk.Monitor, index: int) -> str:
     geom = monitor.get_geometry()
     try:
-        name = monitor.get_connector() or monitor.get_model() or f"显示器 {index + 1}"
+        name = (
+            monitor.get_connector()
+            or monitor.get_model()
+            or t("显示器 {n}", n=index + 1)
+        )
     except Exception:
-        name = f"显示器 {index + 1}"
+        name = t("显示器 {n}", n=index + 1)
     text = f"{geom.width}×{geom.height} · {name}"
     if geom.height > geom.width:
-        text += " · 竖屏"
+        text += t(" · 竖屏")
     return text
 
 

@@ -19,15 +19,36 @@ fi
 [[ $(cat /sys/class/dmi/id/board_name) == MS-B921 &&
    $(cat /sys/class/dmi/id/product_name) == 'MEG Z890 Vision X AI 2nd (MS-B921)' ]] ||
     fail "本扩展仅用于 MEG Z890 Vision X AI 2nd (MS-B921) 裸机"
-if [[ ${1:-} != --prepared ]]; then
+sign_mok=0
+if [[ ${1:-} == --sign-mok ]]; then
+    sign_mok=1
+    shift
+fi
+if [[ ${1:-} == --prepared ]]; then
+    [[ $# == 1 ]] || fail "--prepared 不能与其他构建参数同时使用"
+else
     python3 tools/build_vision.py "$@"
 fi
 [[ $(modinfo -F vermagic "$module") == "$release "* &&
    $(modinfo -F name "$module") == nct6683 ]] || fail "模块与当前内核不匹配"
+[[ $(modinfo -F parmtype "$module") == *vision_customer_id:int* ]] || fail "模块不含 MS-B921 背光扩展，请重新构建"
+if (( sign_mok )); then
+    mok=/var/lib/shim-signed/mok/MOK
+    sign_file="/lib/modules/$release/build/scripts/sign-file"
+    [[ -x $sign_file && -r $mok.der ]] || fail "缺少内核签名工具或 Ubuntu MOK 公钥"
+    mok_status=0
+    mok_result=$(LC_ALL=C mokutil --ignore-keyring --test-key "$mok.der") || mok_status=$?
+    if (( mok_status > 1 )) || [[ $mok_result != "$mok.der is already enrolled" ]]; then
+        fail "无法确认本机 MOK 已注册（mokutil 返回 $mok_status）：$mok_result"
+    fi
+    [[ -z $(modinfo -F signer "$module") ]] || fail "模块已签名，请直接使用 --prepared 安装"
+    sudo "$sign_file" sha512 "$mok.priv" "$mok.der" "$module"
+    [[ -n $(modinfo -F signer "$module") ]] || fail "未检测到模块签名"
+fi
 if [[ -z $(modinfo -F signer "$module") ]]; then
     for flag in /sys/firmware/efi/efivars/SecureBoot-*; do
         if [[ -e $flag ]] && [[ $(od -An -tu1 -j4 -N1 "$flag") != *0* ]]; then
-            fail "Secure Boot 已开启，请先用已受信任的密钥签署 $module，再用 --prepared 安装"
+            fail "Secure Boot 已开启，请使用 bash tools/install_vision.sh --sign-mok --prepared 或自行签名后用 --prepared 安装"
         fi
     done
 fi

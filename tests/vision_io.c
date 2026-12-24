@@ -17,6 +17,7 @@ struct attribute { int unused; };
 struct device_attribute { struct attribute attr; };
 struct attribute_group { struct attribute **attrs; };
 #define DEVICE_ATTR_RW(name) struct device_attribute dev_attr_##name
+#define module_param(name, type, mode) _Static_assert((mode) == 0444, "read-only")
 #define dev_get_drvdata(dev) ((dev)->data)
 #define mutex_lock(p) assert(++*(p) == 1)
 #define mutex_unlock(p) assert(--*(p) == 0)
@@ -57,13 +58,14 @@ int main(void)
     struct nct6683_data data = {nct6687, 0xa24, 0x20d, 0};
     struct device dev = {&data};
     char buf[8];
-    assert(vision_supported(&data));
+    assert(vision_probe(&data) && vision_customer_id == 0x20d);
     data.customer_id = 0x805;
-    assert(!vision_supported(&data));
+    assert(!vision_probe(&data) && vision_customer_id == 0x805);
     data.customer_id = 0x201;
     data.addr = 0xa20;
-    assert(!vision_supported(&data));
+    assert(!vision_probe(&data) && vision_customer_id == 0x805);
     data.addr = 0xa24;
+    assert(vision_probe(&data) && vision_customer_id == 0x201 && !writes);
     assert(msi_vision_brightness_show(&dev, NULL, buf) == 4 && !strcmp(buf, "221\n"));
     assert(msi_vision_brightness_store(&dev, NULL, "256", 3) == -ERANGE);
     for (fail_port = 0xa24; fail_port <= 0xa25; fail_port++)

@@ -10,6 +10,8 @@ from msi_control.config import Config
 def node(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.setattr(panel, "HWMON_ROOT", tmp_path)
+    monkeypatch.setattr(panel, "PANEL_DEVICE", tmp_path / "nct6683.2592")
+    monkeypatch.setattr(panel, "CUSTOMER_ID", tmp_path / "vision_customer_id")
     hw = tmp_path / "hwmon9"
     hw.mkdir()
     (hw / "name").write_text("nct6687\n")
@@ -37,6 +39,21 @@ def test_only_dedicated_node(node):
     assert (extra / "brightness").read_text() == "31"
 
 
+def test_missing_extension_and_unbound_controller(node):
+    node.unlink()
+    control = panel.PanelBacklight(Config())
+    assert "未找到" in control.refresh().status
+    panel.PANEL_DEVICE.mkdir()
+    assert "未绑定" in control.refresh().status
+    panel.CUSTOMER_ID.write_text("-1\n")
+    assert "未匹配" in control.refresh().status
+    panel.CUSTOMER_ID.write_text("2053\n")
+    assert not control.set_brightness(30)
+    assert "0x0805" in control.state.status
+    assert not node.exists()
+    assert panel.CUSTOMER_ID.read_text() == "2053\n"
+
+
 def test_read_write_control(node):
     bl = panel.PanelBacklight(Config())
     assert bl.refresh().brightness == 87
@@ -56,6 +73,17 @@ def test_sleep_wake_exact_across_processes(node):
     assert panel.main(["set", "0"]) == 0
     assert panel.main(["set", "47"]) == 0
     assert node.read_text() == "120\n"
+
+
+def test_open_dashboard_wakes_at_latest_cli_brightness(node):
+    dashboard = panel.PanelBacklight(Config.load())
+    assert dashboard.set_brightness(80)
+    assert panel.main(["set", "47"]) == 0
+    assert panel.main(["off"]) == 0
+    assert dashboard.wake()
+    assert node.read_text() == "120\n"
+    assert dashboard.cfg.panel_restore_raw == 120
+    assert dashboard.cfg.panel_brightness == 47
 
 
 def test_empty_or_invalid_readback(node):

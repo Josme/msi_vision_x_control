@@ -24,6 +24,8 @@ import time
 from dataclasses import dataclass, replace
 from typing import Callable
 
+from .i18n import t
+
 I2C_SLAVE = 0x0703
 DDC_ADDRESS = 0x37
 DDC_DEST = 0x6E
@@ -128,7 +130,7 @@ class DdcDisplay:
     @property
     def label(self) -> str:
         size = f" · {self.width_cm}×{self.height_cm}cm" if self.width_cm else ""
-        suffix = "" if self.supports_brightness else " · 不支持亮度"
+        suffix = "" if self.supports_brightness else t(" · 不支持亮度")
         return f"{self.name} · i2c-{self.bus}{size}{suffix}"
 
 
@@ -174,7 +176,7 @@ class DdcBacklight:
 
     def _exchange(self, data: list[int]) -> bytes:
         if self._fd is None:
-            raise DdcError("DDC 总线未打开")
+            raise DdcError(t("DDC 总线未打开"))
         os.write(self._fd, encode_request(data))
         time.sleep(0.05)
         if data[0] == 0x03:  # Set VCP 不返回数据，随后由 Get VCP 单独回读
@@ -216,7 +218,9 @@ class DdcBacklight:
         reply = self._exchange([0x01, VCP_BRIGHTNESS])
         parsed = parse_get_vcp(reply)
         if parsed is None:
-            raise DdcError(f"无法解析亮度应答：{reply.hex(' ')}")
+            raise DdcError(
+                t("无法解析亮度应答：{reply}", reply=reply.hex(" "))
+            )
         return parsed
 
     def set(self, value: int, maximum: int = 100) -> int:
@@ -284,9 +288,13 @@ class BacklightState:
             return self.error
         display = self.selected
         if display is None:
-            return self.error or "未检测到显示器"
+            return self.error or t("未检测到显示器")
         if not display.supports_brightness:
-            return f"{display.name} · i2c-{display.bus} 不支持 DDC 亮度"
+            return t(
+                "{name} · i2c-{bus} 不支持 DDC 亮度",
+                name=display.name,
+                bus=display.bus,
+            )
         return f"{display.name} · {self.current} / {self.maximum} · i2c-{display.bus}"
 
 
@@ -359,7 +367,9 @@ class BacklightService:
             except DdcError as exc:
                 self._update(error=str(exc), available=False, busy=False)
             except OSError as exc:
-                self._update(error=f"DDC 通信失败：{exc}", busy=False)
+                self._update(
+                    error=t("DDC 通信失败：{error}", error=exc), busy=False
+                )
             except Exception as exc:  # 兜底
                 self._update(error=f"{type(exc).__name__}: {exc}", busy=False)
 
@@ -372,7 +382,7 @@ class BacklightService:
                 displays=(),
                 available=False,
                 busy=False,
-                error="未检测到可读取 EDID 的显示器",
+                error=t("未检测到可读取 EDID 的显示器"),
             )
             return
 
@@ -382,8 +392,13 @@ class BacklightService:
             None,
         ) or next((d for d in displays if d.name.casefold() == "msi vision"), None)
         if target is None and self._preferred >= 0:
-            self._update(displays=tuple(displays), bus=-1, available=False,
-                         busy=False, error="上次选择的显示器已断开，请重新选择")
+            self._update(
+                displays=tuple(displays),
+                bus=-1,
+                available=False,
+                busy=False,
+                error=t("上次选择的显示器已断开，请重新选择"),
+            )
             return
         target = target or displays[0]
 
@@ -394,14 +409,21 @@ class BacklightService:
             current=target.current,
             maximum=target.maximum,
             available=target.supports_brightness,
-            error="" if target.supports_brightness else "所选显示器不支持 DDC 亮度",
+            error="" if target.supports_brightness else t("所选显示器不支持 DDC 亮度"),
             busy=False,
         )
         if target.supports_brightness:
             try:
                 self._controller.open_bus(target.bus)
             except OSError as exc:
-                self._update(error=f"打开 i2c-{target.bus} 失败：{exc}", available=False)
+                self._update(
+                    error=t(
+                        "打开 i2c-{bus} 失败：{error}",
+                        bus=target.bus,
+                        error=exc,
+                    ),
+                    available=False,
+                )
         self._notify(target.bus)
 
     def _do_select(self, bus: int) -> None:
@@ -417,14 +439,18 @@ class BacklightService:
                 available=False,
                 current=0,
                 maximum=100,
-                error="该显示器不支持 DDC 亮度",
+                error=t("该显示器不支持 DDC 亮度"),
             )
             self._notify(bus)
             return
         try:
             current, maximum = self._controller.open_bus(bus)
         except (DdcError, OSError) as exc:
-            self._update(bus=bus, available=False, error=f"打开 DDC 失败：{exc}")
+            self._update(
+                bus=bus,
+                available=False,
+                error=t("打开 DDC 失败：{error}", error=exc),
+            )
             return
         self._update(
             bus=bus,
@@ -446,7 +472,7 @@ class BacklightService:
         state = self.state()
         display = state.selected
         if display is None or not display.supports_brightness:
-            self._update(error="当前显示器不支持 DDC 亮度")
+            self._update(error=t("当前显示器不支持 DDC 亮度"))
             return
         if not self._controller.is_open:
             self._controller.open_bus(display.bus)

@@ -18,11 +18,10 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gdk, GLib, Graphene, Gtk  # noqa: E402
 
 from ..config import Config  # noqa: E402
+from ..i18n import format_date, format_uptime, t  # noqa: E402
 from ..panel import PanelBacklight  # noqa: E402
 from ..stats import Snapshot, StatsCollector  # noqa: E402
 from .widgets import RingGauge, Sparkline, StatTile  # noqa: E402
-
-WEEKDAYS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 
 
 def temp_color(temp: float | None, accent: str) -> str:
@@ -43,18 +42,6 @@ def format_rate(value: float) -> str:
     if value >= 10:
         return f"{value:.1f}"
     return f"{value:.2f}"
-
-
-def format_uptime(seconds: float) -> str:
-    total = int(seconds)
-    days, rem = divmod(total, 86400)
-    hours, rem = divmod(rem, 3600)
-    minutes = rem // 60
-    if days:
-        return f"{days}天 {hours}小时"
-    if hours:
-        return f"{hours}小时 {minutes}分"
-    return f"{minutes} 分钟"
 
 
 class _SleepScreen(Gtk.Widget):
@@ -91,7 +78,7 @@ class DashboardWindow(Gtk.Window):
             self._monitor_handler = monitor.connect("invalidate", lambda *_: self.close())
 
         self.set_decorated(not fullscreen)
-        self.set_title("MSI Center 副屏")
+        self.set_title(t("MSI Center 副屏"))
         self.add_css_class("dashboard")
         width, height = (1080, 1920) if fullscreen else (640, 900)
         self.set_default_size(width, height)
@@ -178,15 +165,19 @@ class DashboardWindow(Gtk.Window):
 
         # 大环：CPU 温度
         self._cpu_ring = RingGauge(
-            caption="CPU 温度", size=self._ring_size, color=self._accent, unit="°C"
+            caption=t("CPU 温度"), size=self._ring_size, color=self._accent, unit="°C"
         )
         self._cpu_ring.set_vexpand(True)
         self._cpu_ring.set_hexpand(True)
         page.append(self._cpu_ring)
 
         # 两大瓷砖
-        self._cpu_tile = StatTile("CPU 负载", unit="%", accent=self._accent, with_bar=True)
-        self._ram_tile = StatTile("内存", unit="%", accent="#a78bfa", with_bar=True)
+        self._cpu_tile = StatTile(
+            t("CPU 负载"), unit="%", accent=self._accent, with_bar=True
+        )
+        self._ram_tile = StatTile(
+            t("内存"), unit="%", accent="#a78bfa", with_bar=True
+        )
         row1 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=18)
         row1.set_homogeneous(True)
         row1.append(self._cpu_tile)
@@ -194,8 +185,12 @@ class DashboardWindow(Gtk.Window):
         page.append(row1)
 
         # GPU
-        self._gpu_temp_tile = StatTile("显卡温度", unit="°C", accent="#4ade80", with_bar=True)
-        self._gpu_load_tile = StatTile("显卡负载", unit="%", accent="#4ade80", with_bar=True)
+        self._gpu_temp_tile = StatTile(
+            t("显卡温度"), unit="°C", accent="#4ade80", with_bar=True
+        )
+        self._gpu_load_tile = StatTile(
+            t("显卡负载"), unit="%", accent="#4ade80", with_bar=True
+        )
         row2 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=18)
         row2.set_homogeneous(True)
         row2.append(self._gpu_temp_tile)
@@ -203,41 +198,41 @@ class DashboardWindow(Gtk.Window):
         page.append(row2)
 
         # 网络 / 风扇
-        self._net_tile = StatTile("网络", unit="MB/s", accent="#38bdf8")
-        self._sys_tile = StatTile("风扇 / 功耗", unit="RPM", accent="#f472b6")
+        self._net_tile = StatTile(t("网络"), unit="MB/s", accent="#38bdf8")
+        self._sys_tile = StatTile(t("风扇 / 功耗"), unit="RPM", accent="#f472b6")
         row3 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=18)
         row3.set_homogeneous(True)
         row3.append(self._net_tile)
         row3.append(self._sys_tile)
         page.append(row3)
 
-        self._stack.add_titled(page, "overview", "概览")
+        self._stack.add_titled(page, "overview", t("概览"))
 
     def _build_trends(self) -> None:
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=20)
 
-        title = Gtk.Label(label="趋势 · 最近 3 分钟", xalign=0.0)
+        title = Gtk.Label(label=t("趋势 · 最近 3 分钟"), xalign=0.0)
         title.add_css_class("dash-caption")
         page.append(title)
 
-        self._trend_cpu = self._trend_card(page, "CPU 温度", "°C", "#ff8f6b")
-        self._trend_gpu = self._trend_card(page, "显卡负载", "%", "#4ade80")
-        self._trend_net = self._trend_card(page, "网络下行", "MB/s", "#38bdf8")
+        self._trend_cpu = self._trend_card(page, t("CPU 温度"), "°C", "#ff8f6b")
+        self._trend_gpu = self._trend_card(page, t("显卡负载"), "%", "#4ade80")
+        self._trend_net = self._trend_card(page, t("网络下行"), "MB/s", "#38bdf8")
 
         footer_tile = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=26)
         footer_tile.add_css_class("dash-tile")
-        self._uptime_label = Gtk.Label(label="运行 --", xalign=0.0)
+        self._uptime_label = Gtk.Label(label=t("运行 --"), xalign=0.0)
         self._uptime_label.add_css_class("dash-caption")
-        self._proc_label = Gtk.Label(label="进程 --", xalign=0.0)
+        self._proc_label = Gtk.Label(label=t("进程 --"), xalign=0.0)
         self._proc_label.add_css_class("dash-caption")
-        self._load_label = Gtk.Label(label="负载 --", xalign=0.0)
+        self._load_label = Gtk.Label(label=t("负载 --"), xalign=0.0)
         self._load_label.add_css_class("dash-caption")
         footer_tile.append(self._uptime_label)
         footer_tile.append(self._proc_label)
         footer_tile.append(self._load_label)
         page.append(footer_tile)
 
-        self._stack.add_titled(page, "trends", "趋势")
+        self._stack.add_titled(page, "trends", t("趋势"))
 
     def _trend_card(self, page: Gtk.Box, title: str, unit: str, color: str) -> Sparkline:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -268,7 +263,7 @@ class DashboardWindow(Gtk.Window):
             button.connect("clicked", lambda _, page=name: self.show_page(page))
             self._dots[name] = button
             footer.append(button)
-        self._sleep_button = Gtk.Button(label="休眠")
+        self._sleep_button = Gtk.Button(label=t("休眠"))
         self._sleep_button.set_size_request(100, 56)
         self._sleep_button.add_css_class("ghost-button")
         self._sleep_button.connect("clicked", self._sleep)
@@ -372,7 +367,7 @@ class DashboardWindow(Gtk.Window):
         now = datetime.datetime.now()
         self._time_label.set_text(now.strftime("%H:%M"))
         self._date_label.set_text(
-            f"{now.month} 月 {now.day} 日 · {WEEKDAYS[now.weekday()]}"
+            format_date(now.month, now.day, now.weekday())
         )
 
         self._clock_time.set_text(self._time_label.get_text())
@@ -391,13 +386,21 @@ class DashboardWindow(Gtk.Window):
             (temp or 0.0) / 100.0,
             color=temp_color(temp, accent),
             unit="°C",
-            caption="CPU 温度",
+            caption=t("CPU 温度"),
         )
 
         self._cpu_tile.set_value(
             f"{snap.cpu_util:.0f}",
             "%",
-            sub=f"{snap.cpu_freq / 1000:.1f} GHz · 负载 {snap.load1:.1f}" if snap.cpu_freq else "",
+            sub=(
+                t(
+                    "{freq:.1f} GHz · 负载 {load:.1f}",
+                    freq=snap.cpu_freq / 1000,
+                    load=snap.load1,
+                )
+                if snap.cpu_freq
+                else ""
+            ),
             fraction=snap.cpu_util / 100.0,
             accent=accent,
         )
@@ -423,7 +426,11 @@ class DashboardWindow(Gtk.Window):
                 f"{gpu.util:.0f}" if gpu.util is not None else "--",
                 "%",
                 sub=(
-                    f"显存 {gpu.mem_used / 1024:.1f} / {gpu.mem_total / 1024:.1f} GB"
+                    t(
+                        "显存 {used:.1f} / {total:.1f} GB",
+                        used=gpu.mem_used / 1024,
+                        total=gpu.mem_total / 1024,
+                    )
                     if gpu.mem_total
                     else ""
                 ),
@@ -431,7 +438,9 @@ class DashboardWindow(Gtk.Window):
                 accent="#4ade80",
             )
         else:
-            self._gpu_temp_tile.set_value("--", "°C", sub="未检测到 NVIDIA 显卡", fraction=0.0)
+            self._gpu_temp_tile.set_value(
+                "--", "°C", sub=t("未检测到 NVIDIA 显卡"), fraction=0.0
+            )
             self._gpu_load_tile.set_value("--", "%", sub="", fraction=0.0)
 
         self._net_tile.set_value(
@@ -443,12 +452,20 @@ class DashboardWindow(Gtk.Window):
         fans = snap.fans
         if fans:
             name, rpm = max(fans, key=lambda item: item[1])
-            fan_value, fan_unit, fan_sub = f"{rpm}", "RPM", f"{name[:14]} 转速"
+            fan_value, fan_unit, fan_sub = (
+                f"{rpm}",
+                "RPM",
+                t("{name} 转速", name=name[:14]),
+            )
         elif gpu is not None and gpu.fan is not None:
-            fan_value, fan_unit, fan_sub = f"{gpu.fan:.0f}", "%", "GPU 风扇占空比"
+            fan_value, fan_unit, fan_sub = (
+                f"{gpu.fan:.0f}",
+                "%",
+                t("GPU 风扇占空比"),
+            )
         else:
             fan_value, fan_unit = "--", ""
-            fan_sub = "未检测到风扇（可加载 nct6775 模块）"
+            fan_sub = t("未检测到风扇（可加载 nct6775 模块）")
         power = f" · {gpu.power:.0f} W" if gpu and gpu.power is not None else ""
         self._sys_tile.set_value(fan_value, fan_unit, sub=fan_sub + power)
 
@@ -459,10 +476,19 @@ class DashboardWindow(Gtk.Window):
         net = history.get("net_down", [])
         peak = max(net) if net else 0.0
         self._trend_net.set_values(net, max_value=max(1.0, math.ceil(peak * 1.2)))
-        self._uptime_label.set_text(f"运行 {format_uptime(snap.uptime)}")
-        self._proc_label.set_text(f"进程 {snap.process_count}")
+        self._uptime_label.set_text(
+            t("运行 {time}", time=format_uptime(snap.uptime))
+        )
+        self._proc_label.set_text(
+            t("进程 {count}", count=snap.process_count)
+        )
         self._load_label.set_text(
-            f"负载 {snap.load1:.1f} / {snap.load5:.1f} / {snap.load15:.1f}"
+            t(
+                "负载 {a:.1f} / {b:.1f} / {c:.1f}",
+                a=snap.load1,
+                b=snap.load5,
+                c=snap.load15,
+            )
         )
 
     # ------------------------------------------------------------ 关闭

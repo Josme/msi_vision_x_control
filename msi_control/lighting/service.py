@@ -12,10 +12,11 @@ import socket
 import subprocess
 import threading
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Callable
 
 from ..config import Config
+from ..i18n import t
 from .client import OpenRGBError
 from .effects import DYNAMIC_EFFECTS, EFFECTS, EffectRunner, EffectSpec
 from .hybrid import HybridClient
@@ -39,7 +40,7 @@ class LightingState:
     protocol: int = 0
     devices: tuple[Device, ...] = ()
     device_index: int = -1
-    status: str = "未连接"
+    status: str = field(default_factory=lambda: t("未连接"))
     error: str = ""
     effect: str = "static"
     effect_running: bool = False
@@ -235,16 +236,19 @@ class LightingService:
                     except Exception as exc:  # 解析/协议错误不能终结工作线程
                         self._update(
                             error=f"{type(exc).__name__}: {exc}",
-                            status="连接失败",
+                            status=t("连接失败"),
                             busy=False,
                         )
                 continue
             try:
                 task()
             except OpenRGBError as exc:
-                self._update(error=str(exc), status="操作失败")
+                self._update(error=str(exc), status=t("操作失败"))
             except Exception as exc:  # 兜底，避免工作线程退出
-                self._update(error=f"{type(exc).__name__}: {exc}", status="操作失败")
+                self._update(
+                    error=f"{type(exc).__name__}: {exc}",
+                    status=t("操作失败"),
+                )
 
     # ------------------------------------------------------------ 连接
     def connect(self) -> None:
@@ -256,7 +260,7 @@ class LightingService:
         self.submit(self._do_connect)
 
     def _do_connect(self) -> None:
-        self._update(busy=True, status="正在连接…", error="")
+        self._update(busy=True, status=t("正在连接…"), error="")
         self._runner.stop()
 
         if self.cfg.simulate:
@@ -268,7 +272,7 @@ class LightingService:
                 protocol=3,
                 devices=tuple(self._sim_devices),
                 device_index=0,
-                status="模拟设备",
+                status=t("模拟设备"),
                 error="",
                 busy=False,
             )
@@ -304,7 +308,7 @@ class LightingService:
                     simulating=False,
                     devices=(),
                     device_index=-1,
-                    status="未连接",
+                    status=t("未连接"),
                     error=f"{type(last_error).__name__}: {last_error}",
                     busy=False,
                 )
@@ -312,7 +316,7 @@ class LightingService:
 
         # 刚拉起的服务会先监听端口、后完成设备探测，需要等一会有设备再枚举
         if spawned and not self._client.devices:
-            self._update(status="等待 OpenRGB 完成设备探测…")
+            self._update(status=t("等待 OpenRGB 完成设备探测…"))
             deadline = time.monotonic() + 20.0
             while time.monotonic() < deadline:
                 time.sleep(0.5)
@@ -333,14 +337,15 @@ class LightingService:
                 protocol=self._client.protocol,
                 devices=(),
                 device_index=-1,
-                status="已连接，但没有检测到灯控设备",
+                status=t("已连接，但没有检测到灯控设备"),
                 error=hint,
                 busy=False,
             )
             return
 
-        status_text = getattr(self._client, "status_text", "") or (
-            f"已连接 OpenRGB（协议 v{self._client.protocol}）"
+        status_text = getattr(self._client, "status_text", "") or t(
+            "已连接 OpenRGB（协议 v{protocol}）",
+            protocol=self._client.protocol,
         )
         self._update(
             connected=True,
@@ -385,7 +390,7 @@ class LightingService:
         except OSError:
             self._server_proc = None
             return False
-        self._update(status="正在启动 OpenRGB 服务…")
+        self._update(status=t("正在启动 OpenRGB 服务…"))
         return self._wait_for_port(8.0)
 
     def _wait_for_port(self, timeout: float) -> bool:
@@ -425,7 +430,7 @@ class LightingService:
             device_index=min(self._state.device_index, len(devices) - 1)
             if devices
             else -1,
-            status="设备列表已刷新",
+            status=t("设备列表已刷新"),
         )
 
     def select_device(self, index: int) -> None:
@@ -474,7 +479,10 @@ class LightingService:
         index = device.direct_mode_index()
         if index is None:
             raise OpenRGBError(
-                f"设备「{device.name}」没有可用的 Direct 模式，无法逐个灯珠控制"
+                t(
+                    "设备「{name}」没有可用的 Direct 模式，无法逐个灯珠控制",
+                    name=device.name,
+                )
             )
         if index == device.active_mode:
             return
@@ -510,7 +518,7 @@ class LightingService:
         """效果引擎帧回调（独立线程）。"""
         device = self._device()
         if device is None:
-            raise OpenRGBError("没有可用设备")
+            raise OpenRGBError(t("没有可用设备"))
         self._write_all(device, colors)
 
     # ------------------------------------------------------------ 用户操作
@@ -531,11 +539,14 @@ class LightingService:
             self.cfg.save()
             state = self.state()
             if not state.connected:
-                self._update(error="尚未连接设备", status="未连接")
+                self._update(error=t("尚未连接设备"), status=t("未连接"))
                 return
             self._apply_effect_locked()
             self._update(
-                status=f"已应用：{EFFECTS.get(self.cfg.effect, self.cfg.effect)}"
+                status=t(
+                    "已应用：{effect}",
+                    effect=t(EFFECTS.get(self.cfg.effect, self.cfg.effect)),
+                )
             )
 
         self.submit(task)
@@ -565,11 +576,14 @@ class LightingService:
             self.cfg.save()
             state = self.state()
             if not state.connected:
-                self._update(error="尚未连接设备", status="未连接")
+                self._update(error=t("尚未连接设备"), status=t("未连接"))
                 return
             self._apply_effect_locked()
             self._update(
-                status=f"已应用：{EFFECTS.get(self.cfg.effect, self.cfg.effect)}"
+                status=t(
+                    "已应用：{effect}",
+                    effect=t(EFFECTS.get(self.cfg.effect, self.cfg.effect)),
+                )
             )
 
         self.submit(task)
@@ -608,7 +622,7 @@ class LightingService:
             self.cfg.save()
             if self.state().connected:
                 self._apply_effect_locked()
-            self._update(status=f"已切换灯光配置 {slot}")
+            self._update(status=t("已切换灯光配置 {slot}", slot=slot))
 
         self.submit(task)
 
@@ -639,7 +653,7 @@ class LightingService:
             state = self.state()
             device = state.device
             if device is None or not state.connected:
-                self._update(error="尚未连接设备", status="未连接")
+                self._update(error=t("尚未连接设备"), status=t("未连接"))
                 return
             self._runner.stop()
             self._update(effect_running=False)
@@ -649,7 +663,12 @@ class LightingService:
                 return
             self._ensure_direct(device)
             self._client.set_zone_color(device, zone_index, color)
-            self._update(status=f"已更新区域：{device.zones[zone_index].name}")
+            self._update(
+                status=t(
+                    "已更新区域：{zone}",
+                    zone=t(device.zones[zone_index].name),
+                )
+            )
 
         self.submit(task)
 
@@ -658,7 +677,7 @@ class LightingService:
             state = self.state()
             device = state.device
             if device is None or not state.connected:
-                self._update(error="尚未连接设备", status="未连接")
+                self._update(error=t("尚未连接设备"), status=t("未连接"))
                 return
             self._runner.stop()
             color = hex_to_rgb(color_hex)
@@ -667,7 +686,11 @@ class LightingService:
             self.cfg.save()
             self._ensure_direct(device)
             self._write_all(device, [color] * led_count_of(device))
-            self._update(effect="static", effect_running=False, status="已应用新颜色")
+            self._update(
+                effect="static",
+                effect_running=False,
+                status=t("已应用新颜色"),
+            )
 
         self.submit(task)
 
@@ -680,7 +703,7 @@ class LightingService:
             state = self.state()
             device = state.device
             if device is None or not state.connected:
-                self._update(error="尚未连接设备", status="未连接")
+                self._update(error=t("尚未连接设备"), status=t("未连接"))
                 return
             self._runner.stop()
             if not (0 <= mode_index < len(device.modes)):
@@ -690,14 +713,17 @@ class LightingService:
                 device.active_mode = mode_index
                 self._update(
                     effect_running=False,
-                    status=f"模拟：已切换硬件模式 {mode.name}",
+                    status=t(
+                        "模拟：已切换硬件模式 {mode}", mode=mode.name
+                    ),
                 )
                 return
             self._client.apply_mode(
                 device, mode_index, brightness=brightness, speed=speed
             )
             self._update(
-                effect_running=False, status=f"已切换硬件模式：{mode.name}"
+                effect_running=False,
+                status=t("已切换硬件模式：{mode}", mode=mode.name),
             )
 
         self.submit(task)
@@ -707,13 +733,13 @@ class LightingService:
             state = self.state()
             device = state.device
             if device is None or not state.connected or state.simulating:
-                self._update(status="当前状态无需保存")
+                self._update(status=t("当前状态无需保存"))
                 return
             mode_index = device.active_mode
             if not (0 <= mode_index < len(device.modes)):
                 return
             self._client.apply_mode(device, mode_index, save=True)
-            self._update(status="已写入设备（断电保持）")
+            self._update(status=t("已写入设备（断电保持）"))
 
         self.submit(task)
 
@@ -725,4 +751,6 @@ class LightingService:
         size = device.zones[zone_index].leds_count
         for i in range(offset, min(offset + size, len(preview))):
             preview[i] = color
-        self._update(preview=tuple(preview), status="模拟：已更新区域颜色")
+        self._update(
+            preview=tuple(preview), status=t("模拟：已更新区域颜色")
+        )

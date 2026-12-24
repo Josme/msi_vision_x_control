@@ -9,6 +9,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk  # noqa: E402
 
+from ..i18n import t  # noqa: E402
 from ..lighting.effects import EFFECTS  # noqa: E402
 from ..lighting.service import LightingState  # noqa: E402
 from .widgets import (  # noqa: E402
@@ -77,16 +78,17 @@ class LightingPage(Gtk.Box):
         self._master_switch.connect("notify::active", self._on_master_toggled)
         root.append(
             page_header(
-                "炫光灯效",
-                "Mystic Light · MSI HID 直连 / OpenRGB",
+                t("炫光灯效"),
+                t("Mystic Light · MSI HID 直连 / OpenRGB"),
                 spacer(),
-                label("灯效总开关", "muted"),
+                label(t("灯效总开关"), "muted"),
                 self._master_switch,
             )
         )
 
         self._profiles = ProfileTabs(
-            ["配置 1", "配置 2", "配置 3"], self._on_profile_selected
+            [t("配置 {n}", n=index) for index in range(1, 4)],
+            self._on_profile_selected,
         )
         self._profiles.set_active(self._profile_index())
         root.append(self._profiles)
@@ -135,7 +137,7 @@ class LightingPage(Gtk.Box):
 
     # ------------------------------------------------------------ 构建
     def _build_devices(self) -> Gtk.Widget:
-        panel = Panel("控制设备")
+        panel = Panel(t("控制设备"))
         self._device_box = Gtk.FlowBox()
         self._device_box.set_selection_mode(Gtk.SelectionMode.NONE)
         self._device_box.set_max_children_per_line(4)
@@ -143,12 +145,12 @@ class LightingPage(Gtk.Box):
         self._device_box.set_row_spacing(8)
         self._device_box.set_column_spacing(8)
         panel.append(self._device_box)
-        self._device_empty = label("正在连接灯光设备…", "muted")
+        self._device_empty = label(t("正在连接灯光设备…"), "muted")
         panel.append(self._device_empty)
         return panel
 
     def _build_effects(self) -> Gtk.Widget:
-        panel = Panel("灯效")
+        panel = Panel(t("灯效"))
         flow = Gtk.FlowBox()
         flow.set_selection_mode(Gtk.SelectionMode.NONE)
         flow.set_max_children_per_line(4)
@@ -159,7 +161,7 @@ class LightingPage(Gtk.Box):
         for effect in EFFECT_ORDER:
             card = EffectCard(
                 effect,
-                EFFECT_TITLES.get(effect, EFFECTS.get(effect, effect)),
+                t(EFFECT_TITLES.get(effect, EFFECTS.get(effect, effect))),
                 self._on_effect_clicked,
             )
             card.set_selected(self._pending["effect"] == effect)
@@ -167,42 +169,48 @@ class LightingPage(Gtk.Box):
             flow.append(card)
         panel.append(flow)
         panel.append(
-            label("选择灯效后可调整颜色、亮度与速度，点「应用」下发。", "muted")
+            label(
+                t("选择灯效后可调整颜色、亮度与速度，点「应用」下发。"),
+                "muted",
+            )
         )
         return panel
 
     def _build_preview(self) -> Gtk.Widget:
-        panel = Panel("实时预览")
+        panel = Panel(t("实时预览"))
         self._preview = PreviewStrip(min_height=40)
         panel.append(self._preview)
-        self._preview_hint = label("颜色来自当前灯效实时计算", "muted")
+        self._preview_hint = label(t("颜色来自当前灯效实时计算"), "muted")
         panel.append(self._preview_hint)
         return panel
 
     def _build_zones(self) -> Gtk.Widget:
-        panel = Panel("分区颜色")
+        panel = Panel(t("分区颜色"))
         self._zone_box = vbox(spacing=6)
         panel.append(self._zone_box)
-        self._zone_empty = label("连接设备后显示分区", "muted")
+        self._zone_empty = label(t("连接设备后显示分区"), "muted")
         self._zone_box.append(self._zone_empty)
         panel.append(separator())
         panel.append(
-            label("点击色块按区域改色；动态灯效运行时会覆盖分区颜色。", "muted")
+            label(
+                t("点击色块按区域改色；动态灯效运行时会覆盖分区颜色。"),
+                "muted",
+            )
         )
         return panel
 
     def _build_colors(self) -> Gtk.Widget:
-        panel = Panel("颜色")
+        panel = Panel(t("颜色"))
         color_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        color_row.append(label("主色", "muted"))
+        color_row.append(label(t("主色"), "muted"))
         self._color_button = color_button(
-            self._pending["color"], self._on_primary_color, "选择主色"
+            self._pending["color"], self._on_primary_color, t("选择主色")
         )
         color_row.append(self._color_button)
         color_row.append(spacer())
-        color_row.append(label("副色", "muted"))
+        color_row.append(label(t("副色"), "muted"))
         self._color2_button = color_button(
-            self._pending["color2"], self._on_secondary_color, "选择副色"
+            self._pending["color2"], self._on_secondary_color, t("选择副色")
         )
         color_row.append(self._color2_button)
         panel.append(color_row)
@@ -226,53 +234,57 @@ class LightingPage(Gtk.Box):
         return panel
 
     def _build_sliders(self) -> Gtk.Widget:
-        panel = Panel("亮度与速度")
+        panel = Panel(t("亮度与速度"))
         self._brightness_scale, self._brightness_value = self._slider(
-            "亮度", self._pending["brightness"], 0, 100
+            t("亮度"), self._pending["brightness"], 0, 100
         )
         self._brightness_scale.connect("value-changed", self._on_brightness)
         panel.append(
-            self._slider_row("亮度", self._brightness_scale, self._brightness_value)
+            self._slider_row(
+                t("亮度"), self._brightness_scale, self._brightness_value
+            )
         )
 
         self._speed_scale, self._speed_value = self._slider(
-            "速度", int(self._pending["speed"] * 100), 20, 300, step=10,
+            t("速度"), int(self._pending["speed"] * 100), 20, 300, step=10,
             fmt=lambda v: f"{v / 100:.1f}×",
         )
         self._speed_scale.connect("value-changed", self._on_speed)
         panel.append(
-            self._slider_row("速度", self._speed_scale, self._speed_value)
+            self._slider_row(t("速度"), self._speed_scale, self._speed_value)
         )
         return panel
 
     def _build_hardware(self) -> Gtk.Widget:
-        expander = Gtk.Expander(label="设备内置模式（固件执行，关闭程序后仍生效）")
+        expander = Gtk.Expander(
+            label=t("设备内置模式（固件执行，关闭程序后仍生效）")
+        )
         panel = Panel()
-        self._mode_dropdown = Gtk.DropDown.new_from_strings(["（未连接）"])
+        self._mode_dropdown = Gtk.DropDown.new_from_strings([t("（未连接）")])
         self._mode_dropdown.set_hexpand(True)
         self._mode_dropdown.connect("notify::selected", self._on_mode_changed)
         mode_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        mode_row.append(label("模式", "muted"))
+        mode_row.append(label(t("模式"), "muted"))
         mode_row.append(self._mode_dropdown)
         panel.append(mode_row)
 
         self._hw_bright_scale, self._hw_bright_value = self._slider(
-            "亮度", 100, 0, 100
+            t("亮度"), 100, 0, 100
         )
         self._hw_speed_scale, self._hw_speed_value = self._slider(
-            "速度", self.host.cfg.speed, 0, 100
+            t("速度"), self.host.cfg.speed, 0, 100
         )
         panel.append(
-            self._slider_row("亮度", self._hw_bright_scale, self._hw_bright_value)
+            self._slider_row(t("亮度"), self._hw_bright_scale, self._hw_bright_value)
         )
         panel.append(
-            self._slider_row("速度", self._hw_speed_scale, self._hw_speed_value)
+            self._slider_row(t("速度"), self._hw_speed_scale, self._hw_speed_value)
         )
         buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        apply_btn = Gtk.Button(label="应用内置模式")
+        apply_btn = Gtk.Button(label=t("应用内置模式"))
         apply_btn.add_css_class("ghost-button")
         apply_btn.connect("clicked", lambda _b: self._apply_hardware_mode())
-        save_btn = Gtk.Button(label="保存到设备")
+        save_btn = Gtk.Button(label=t("保存到设备"))
         save_btn.add_css_class("ghost-button")
         save_btn.connect("clicked", lambda _b: self.host.service.save_to_device())
         buttons.append(apply_btn)
@@ -285,8 +297,8 @@ class LightingPage(Gtk.Box):
     def _build_actions(self) -> Gtk.Widget:
         box = vbox(spacing=8)
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        row.append(gradient_button("应用", self._apply))
-        cancel = Gtk.Button(label="取消")
+        row.append(gradient_button(t("应用"), self._apply))
+        cancel = Gtk.Button(label=t("取消"))
         cancel.add_css_class("ghost-button")
         cancel.connect("clicked", lambda _b: self._cancel())
         row.append(cancel)
@@ -350,9 +362,9 @@ class LightingPage(Gtk.Box):
         elif not state.connected:
             self._preview.set_colors([])
         self._preview_hint.set_text(
-            "动态灯效运行中（由本程序驱动，约 20 FPS）"
+            t("动态灯效运行中（由本程序驱动，约 20 FPS）")
             if state.effect_running
-            else "颜色来自当前灯效实时计算"
+            else t("颜色来自当前灯效实时计算")
         )
         self._sync_zones(state)
 
@@ -398,7 +410,7 @@ class LightingPage(Gtk.Box):
         self._device_cards.clear()
         if not state.devices:
             self._device_empty.set_text(
-                "未检测到灯控设备（可用 --simulate 预览界面）"
+                t("未检测到灯控设备（可用 --simulate 预览界面）")
             )
             self._device_empty.set_visible(True)
             return
@@ -413,7 +425,7 @@ class LightingPage(Gtk.Box):
             )
             content.append(label(device.name, "fan-name"))
             content.append(spacer())
-            content.append(label(device.type_name, "tiny"))
+            content.append(label(t(device.type_name), "tiny"))
             button.set_child(content)
             button.connect(
                 "clicked",
@@ -442,7 +454,11 @@ class LightingPage(Gtk.Box):
         if signature == self._mode_signature:
             return
         self._mode_signature = signature
-        names = [mode.name for mode in device.modes] if device else ["（未连接）"]
+        names = (
+            [mode.name for mode in device.modes]
+            if device
+            else [t("（未连接）")]
+        )
         self._syncing = True
         try:
             self._mode_dropdown.set_model(Gtk.StringList.new(names))
@@ -475,7 +491,7 @@ class LightingPage(Gtk.Box):
                 self._zone_box.remove(child)
             self._zone_rows.clear()
             if device is None:
-                self._zone_box.append(label("连接设备后显示分区", "muted"))
+                self._zone_box.append(label(t("连接设备后显示分区"), "muted"))
             else:
                 offset = 0
                 for zone in device.zones:
@@ -485,14 +501,16 @@ class LightingPage(Gtk.Box):
                         lambda hex_color, idx=zone_index: self._on_zone_color(
                             idx, hex_color
                         ),
-                        f"区域 {zone.name}",
+                        t("区域 {name}", name=t(zone.name)),
                     )
                     row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
                     row.add_css_class("zone-row")
                     row.append(button)
-                    row.append(label(zone.name, "info-name"))
+                    row.append(label(t(zone.name), "info-name"))
                     row.append(spacer())
-                    row.append(label(f"{zone.leds_count} 灯珠", "chip"))
+                    row.append(
+                        label(t("{count} 灯珠", count=zone.leds_count), "chip")
+                    )
                     self._zone_box.append(row)
                     self._zone_rows.append((button, offset))
                     offset += zone.leds_count
@@ -525,7 +543,8 @@ class LightingPage(Gtk.Box):
             self._master_switch.set_active(effect != "off")
         finally:
             self._syncing = False
-        self._status.set_text(f"待应用：{EFFECT_TITLES.get(effect, effect)}")
+        effect_title = t(EFFECT_TITLES.get(effect, effect))
+        self._status.set_text(t("待应用：{effect}", effect=effect_title))
 
     def _on_primary_color(self, hex_color: str) -> None:
         if self._syncing:
@@ -584,13 +603,13 @@ class LightingPage(Gtk.Box):
             speed=self._pending["speed"],
         )
         self._dirty = False
-        self._status.set_text("正在应用灯效…")
+        self._status.set_text(t("正在应用灯效…"))
 
     def _cancel(self) -> None:
         self._pending = self._config_snapshot()
         self._dirty = False
         self._update_controls()
-        self._status.set_text("已取消未应用的修改")
+        self._status.set_text(t("已取消未应用的修改"))
 
     def _on_master_toggled(self, widget, _pspec) -> None:
         if self._syncing:

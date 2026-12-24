@@ -5,26 +5,28 @@ from __future__ import annotations
 import argparse
 import os
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .config import Config
+from .i18n import set_language, t
 
 HWMON_ROOT = Path("/sys/class/hwmon")
 PANEL_DEVICE = Path("/sys/bus/platform/devices/nct6683.2592")
+CUSTOMER_ID = Path("/sys/module/nct6683/parameters/vision_customer_id")
 ATTRIBUTE = "msi_vision_brightness"
 
 
 def to_raw(level: int) -> int:
     """与 CC_Engine 一致，正数恰好半格时向上取整。"""
     if not 0 <= level <= 100:
-        raise ValueError("亮度必须在 0 到 100 之间")
+        raise ValueError(t("亮度必须在 0 到 100 之间"))
     return (level * 255 + 50) // 100
 
 
 def to_percent(raw: int) -> int:
     if not 0 <= raw <= 255:
-        raise ValueError("EC 回读超出 0 到 255 范围")
+        raise ValueError(t("EC 回读超出 0 到 255 范围"))
     return (raw * 100 + 127) // 255
 
 
@@ -33,7 +35,7 @@ class PanelState:
     available: bool = False
     node: str = ""
     raw: int | None = None
-    status: str = "正在检测前屏背光…"
+    status: str = field(default_factory=lambda: t("正在检测前屏背光…"))
 
     @property
     def brightness(self) -> int:
@@ -60,29 +62,51 @@ class PanelBacklight:
         try:
             self._state = self._read()
         except (OSError, ValueError) as exc:
-            self._state = PanelState(status=f"读取前屏背光失败，{exc}")
+            self._state = PanelState(
+                status=t("读取前屏背光失败，{error}", error=exc)
+            )
         return self._state
 
     def _read(self) -> PanelState:
         if self._virtual is not None:
-            return PanelState(True, "simulate", self._virtual, "模拟前屏 · 不写硬件")
+            return PanelState(
+                True, "simulate", self._virtual, t("模拟前屏 · 不写硬件")
+            )
         nodes = [
             p for p in HWMON_ROOT.glob(f"hwmon*/{ATTRIBUTE}")
             if (p.parent / "name").read_text().strip() == "nct6687"
         ]
         if not nodes:
+            if CUSTOMER_ID.exists():
+                customer = int(CUSTOMER_ID.read_text().strip())
+                if customer >= 0:
+                    return PanelState(
+                        status=t(
+                            "MS-B921 背光节点未注册，EC 客户 ID 0x{customer:04X}，请检查驱动日志",
+                            customer=customer,
+                        )
+                    )
+                return PanelState(
+                    status=t("前屏扩展已加载，未匹配到 MS-B921 的 NCT6687 控制器")
+                )
             if PANEL_DEVICE.exists() and not (PANEL_DEVICE / "driver").exists():
-                return PanelState(status="nct6683 未绑定前屏控制器，请检查内核日志和 MS-B921 背光扩展")
-            return PanelState(status="未找到 MS-B921 背光节点，请安装 nct6683 前屏扩展")
+                return PanelState(
+                    status=t(
+                        "nct6683 未绑定前屏控制器，请安装 MS-B921 背光扩展并重启"
+                    )
+                )
+            return PanelState(
+                status=t("未找到 MS-B921 背光节点，请安装 nct6683 前屏扩展")
+            )
         if len(nodes) != 1:
-            return PanelState(status="检测到多个前屏节点，已停止写入")
+            return PanelState(status=t("检测到多个前屏节点，已停止写入"))
         node = nodes[0]
         raw = int(node.read_text().strip())
         to_percent(raw)
         writable = os.access(node, os.W_OK)
-        status = f"NCT6687D · EC 0x0D06 · 回读 {raw}/255"
+        status = t("NCT6687D · EC 0x0D06 · 回读 {raw}/255", raw=raw)
         if not writable:
-            status += " · 只读，请检查 msi-panel 组权限"
+            status += t(" · 只读，请检查 msi-panel 组权限")
         return PanelState(writable, str(node), raw, status)
 
     def _write(self, before: PanelState, raw: int) -> bool:
@@ -96,11 +120,20 @@ class PanelBacklight:
                 Path(before.node).write_text(f"{raw}\n")
             actual = self._read()
             if actual.node != before.node or actual.raw != raw:
-                raise ValueError(f"期望 {raw}，回读 {actual.raw}")
+                raise ValueError(
+                    t(
+                        "期望 {expected}，回读 {actual}",
+                        expected=raw,
+                        actual=actual.raw,
+                    )
+                )
             self._state = actual
             return True
         except (OSError, ValueError) as exc:
-            self._state = replace(self.refresh(), status=f"前屏亮度写入或回读失败，{exc}")
+            self._state = replace(
+                self.refresh(),
+                status=t("前屏亮度写入或回读失败，{error}", error=exc),
+            )
             return False
 
     def _remember(self, raw: int) -> None:
@@ -135,7 +168,16 @@ class PanelBacklight:
         if state.raw:
             return True
         raw = self._restore or self.cfg.panel_restore_raw
-        return self._write(state, raw or to_raw(self.cfg.panel_brightness or 75))
+        if self._virtual is None:
+            raw = Config.load().panel_restore_raw or raw
+        target = raw or to_raw(self.cfg.panel_brightness or 75)
+        if not self._write(state, target):
+            return False
+        self._restore = target
+        if self._virtual is None:
+            self.cfg.panel_restore_raw = target
+            self.cfg.panel_brightness = to_percent(target)
+        return True
 
     def check(self) -> bool:
         """短暂调节约 5%，即便测试写入报错也尝试精确恢复。"""
@@ -145,7 +187,15 @@ class PanelBacklight:
         target = before.raw + (13 if before.raw < 128 else -13)
         try:
             ok = self._write(before, target)
-            print(f"测试 {before.raw} → {target}，{self.state.status}", flush=True)
+            print(
+                t(
+                    "测试 {before} → {target}，{status}",
+                    before=before.raw,
+                    target=target,
+                    status=self.state.status,
+                ),
+                flush=True,
+            )
             if ok:
                 time.sleep(1)
         finally:
@@ -154,23 +204,29 @@ class PanelBacklight:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="MSI Vision 前屏背光 · MS-B921")
-    parser.add_argument("action", choices=("status", "set", "off", "on", "test"),
-                        nargs="?", default="status")
+    cfg = Config.load()
+    set_language(cfg.language)
+    parser = argparse.ArgumentParser(
+        description=t("MSI Vision 前屏背光 · MS-B921")
+    )
+    parser.add_argument(
+        "action", choices=("status", "set", "off", "on", "test"),
+        nargs="?", default="status",
+    )
     parser.add_argument("level", type=int, nargs="?")
     args = parser.parse_args(argv)
+    panel = PanelBacklight(cfg)
     if args.action == "set":
         if args.level is None or not 0 <= args.level <= 100:
-            parser.error("set 需要 0 到 100 之间的整数")
-    elif args.level is not None:
-        parser.error("仅 set 接受亮度参数")
-    panel = PanelBacklight(Config.load())
-    if args.action == "status":
-        ok = panel.refresh().raw is not None
-    elif args.action == "set":
+            parser.error(t("set 需要 0 到 100 之间的整数"))
         ok = panel.set_brightness(args.level)
+    elif args.level is not None:
+        parser.error(t("仅 set 接受亮度参数"))
+    elif args.action == "status":
+        ok = panel.refresh().raw is not None
     else:
-        ok = {"on": panel.wake, "off": panel.sleep, "test": panel.check}[args.action]()
+        actions = {"on": panel.wake, "off": panel.sleep, "test": panel.check}
+        ok = actions[args.action]()
     state = panel.state
     level = f"{state.brightness}% · " if state.raw is not None else ""
     print(level + state.status)

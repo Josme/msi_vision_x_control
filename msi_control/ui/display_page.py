@@ -12,6 +12,7 @@ from gi.repository import Gtk  # noqa: E402
 
 from ..config import DASHBOARD_PAGES  # noqa: E402
 from ..display import PanelError  # noqa: E402
+from ..i18n import t  # noqa: E402
 from .monitors import list_monitors, monitor_label, pick_monitor  # noqa: E402
 from .widgets import (  # noqa: E402
     DashboardPreview,
@@ -43,16 +44,16 @@ class DisplayPage(Gtk.Box):
         self._backlight_displays: list = []
 
         root = page_root()
-        open_btn = Gtk.Button(label="打开仪表盘")
+        open_btn = Gtk.Button(label=t("打开仪表盘"))
         open_btn.add_css_class("accent-button")
         open_btn.connect("clicked", lambda _b: self.host.open_dashboard())
-        close_btn = Gtk.Button(label="关闭仪表盘")
+        close_btn = Gtk.Button(label=t("关闭仪表盘"))
         close_btn.add_css_class("ghost-button")
         close_btn.connect("clicked", lambda _b: self.host.close_dashboard())
         root.append(
             page_header(
-                "AI HMI 副屏",
-                "1080 × 1920 · 前置触摸屏仪表盘",
+                t("AI HMI 副屏"),
+                t("1080 × 1920 · 前置触摸屏仪表盘"),
                 spacer(),
                 open_btn,
                 close_btn,
@@ -61,7 +62,7 @@ class DisplayPage(Gtk.Box):
 
         body = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=22)
         body.set_vexpand(True)
-        preview_panel = Panel("实时预览")
+        preview_panel = Panel(t("实时预览"))
         preview_panel.set_valign(Gtk.Align.START)
         self._preview = DashboardPreview(self.host.cfg.accent)
         self._mirror = Gtk.WidgetPaintable()
@@ -93,31 +94,33 @@ class DisplayPage(Gtk.Box):
 
     # ------------------------------------------------------------ 构建
     def _build_monitor_panel(self) -> Gtk.Widget:
-        panel = Panel("显示器")
+        panel = Panel(t("显示器"))
         self._monitor_dropdown = Gtk.DropDown.new_from_strings(
-            ["自动（优先 MSI Vision，其次竖屏）"]
+            [t("自动（优先 MSI Vision，其次竖屏）")]
         )
         self._monitor_dropdown.set_hexpand(True)
         self._monitor_dropdown.connect("notify::selected", self._on_monitor_changed)
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        row.append(label("目标显示器", "muted"))
+        row.append(label(t("目标显示器"), "muted"))
         row.append(self._monitor_dropdown)
         panel.append(row)
         panel.append(
             wrap_label(
-                "Wayland 下由合成器决定输出位置；若全屏出现在主屏，"
-                "请先在「设置 → 显示器」中确认副屏处于扩展模式。",
+                t(
+                    "Wayland 下由合成器决定输出位置；若全屏出现在主屏，"
+                    "请先在「设置 → 显示器」中确认副屏处于扩展模式。"
+                ),
                 "muted",
             )
         )
         return panel
 
     def _build_dashboard_panel(self) -> Gtk.Widget:
-        panel = Panel("仪表盘")
+        panel = Panel(t("仪表盘"))
         self._page_buttons = {}
         pages = Gtk.Box(spacing=8, homogeneous=True)
         for name in self.host.cfg.dashboard_pages:
-            button = Gtk.Button(label=DASHBOARD_PAGES[name])
+            button = Gtk.Button(label=t(DASHBOARD_PAGES[name]))
             button.connect("clicked", self._choose_page, name)
             pages.append(button)
             self._page_buttons[name] = button
@@ -130,7 +133,7 @@ class DisplayPage(Gtk.Box):
         self._rotate.connect("notify::active", self._rotation_changed)
         self._seconds.connect("value-changed", self._rotation_changed)
         timer = Gtk.Box(spacing=10)
-        timer.append(label("自动轮播（秒）", "muted"))
+        timer.append(label(t("自动轮播（秒）"), "muted"))
         timer.append(spacer())
         timer.append(self._seconds)
         timer.append(self._rotate)
@@ -138,7 +141,7 @@ class DisplayPage(Gtk.Box):
         self._auto_switch = switch(self.host.cfg.auto_start_dashboard)
         self._auto_switch.connect("notify::active", self._on_auto_toggled)
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        row.append(label("启动程序时自动打开副屏", "muted"))
+        row.append(label(t("启动程序时自动打开副屏"), "muted"))
         row.append(spacer())
         row.append(self._auto_switch)
         panel.append(row)
@@ -147,36 +150,36 @@ class DisplayPage(Gtk.Box):
         interval.set_value(self.host.cfg.dashboard_interval)
         interval.connect("value-changed", self._on_interval_changed)
         row2 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        row2.append(label("刷新间隔（秒）", "muted"))
+        row2.append(label(t("刷新间隔（秒）"), "muted"))
         row2.append(spacer())
         row2.append(interval)
         panel.append(row2)
 
         accent = color_button(
-            self.host.cfg.accent, self._on_accent_changed, "仪表盘主题色"
+            self.host.cfg.accent, self._on_accent_changed, t("仪表盘主题色")
         )
         row3 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        row3.append(label("主题色", "muted"))
+        row3.append(label(t("主题色"), "muted"))
         row3.append(spacer())
         row3.append(accent)
         panel.append(row3)
         panel.append(
             wrap_label(
-                "点击页面设为启动页并切换当前画面。副屏支持左右滑动和点按底部圆点。",
+                t("点击页面设为启动页并切换当前画面。副屏支持左右滑动和点按底部圆点。"),
                 "muted",
             )
         )
         return panel
 
     def _build_backlight_panel(self) -> Gtk.Widget:
-        panel = Panel("显示器亮度（DDC/CI）")
-        self._backlight_dropdown = Gtk.DropDown.new_from_strings(["正在检测…"])
+        panel = Panel(t("显示器亮度（DDC/CI）"))
+        self._backlight_dropdown = Gtk.DropDown.new_from_strings([t("正在检测…")])
         self._backlight_dropdown.set_hexpand(True)
         self._backlight_dropdown.connect(
             "notify::selected", self._on_backlight_display_changed
         )
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        row.append(label("显示器", "muted"))
+        row.append(label(t("显示器"), "muted"))
         row.append(self._backlight_dropdown)
         panel.append(row)
 
@@ -191,26 +194,28 @@ class DisplayPage(Gtk.Box):
         self._backlight_value = label("--", "chip")
         self._backlight_value.set_width_chars(5)
         row2 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        row2.append(label("亮度", "muted"))
+        row2.append(label(t("亮度"), "muted"))
         row2.append(self._backlight_scale)
         row2.append(self._backlight_value)
         panel.append(row2)
 
-        self._backlight_status = label("正在检测…", "muted")
+        self._backlight_status = label(t("正在检测…"), "muted")
         panel.append(self._backlight_status)
         panel.append(
             wrap_label(
-                "通过 DisplayPort DDC/CI（MCCS VCP 0x10）调光；"
-                "前面板的 MSI Vision 小屏通常不支持该协议。",
+                t(
+                    "通过 DisplayPort DDC/CI（MCCS VCP 0x10）调光；"
+                    "前面板的 MSI Vision 小屏通常不支持该协议。"
+                ),
                 "muted",
             )
         )
         return panel
 
     def _build_panel_power(self) -> Gtk.Widget:
-        panel = Panel("前屏视频输出 · GNOME")
+        panel = Panel(t("前屏视频输出 · GNOME"))
         self._panel_status = label("…", "muted")
-        self._panel_button = Gtk.Button(label="关闭前屏显示")
+        self._panel_button = Gtk.Button(label=t("关闭前屏显示"))
         self._panel_button.add_css_class("ghost-button")
         self._panel_button.connect("clicked", self._on_panel_toggle)
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
@@ -220,15 +225,17 @@ class DisplayPage(Gtk.Box):
         panel.append(row)
         panel.append(
             wrap_label(
-                "关闭后画面消失（该面板背光仍会点亮），退出程序时自动恢复。"
-                "仅适用于 GNOME / Wayland。",
+                t(
+                    "关闭后画面消失（该面板背光仍会点亮），退出程序时自动恢复。"
+                    "仅适用于 GNOME / Wayland。"
+                ),
                 "muted",
             )
         )
         return panel
 
     def _build_panel_brightness(self) -> Gtk.Widget:
-        panel = Panel("前屏背光 · MSI Vision")
+        panel = Panel(t("前屏背光 · MSI Vision"))
         self._panel_brightness_scale = Gtk.Scale.new_with_range(
             Gtk.Orientation.HORIZONTAL, 0, 100, 1
         )
@@ -244,21 +251,21 @@ class DisplayPage(Gtk.Box):
         )
         self._panel_brightness_value.set_width_chars(5)
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        row.append(label("亮度", "muted"))
+        row.append(label(t("亮度"), "muted"))
         row.append(self._panel_brightness_scale)
         row.append(self._panel_brightness_value)
-        self._sleep_button = Gtk.Button(label="休眠")
+        self._sleep_button = Gtk.Button(label=t("休眠"))
         self._sleep_button.add_css_class("ghost-button")
         self._sleep_button.set_sensitive(False)
         self._sleep_button.connect("clicked", self._toggle_sleep)
         row.append(self._sleep_button)
         panel.append(row)
-        self._panel_brightness_status = label("正在检测…", "muted")
+        self._panel_brightness_status = label(t("正在检测…"), "muted")
         self._panel_brightness_status.set_wrap(True)
         panel.append(self._panel_brightness_status)
         panel.append(
             wrap_label(
-                "休眠会将背光调至 0，保留视频输出。仪表盘开启时可触摸唤醒，恢复原亮度。",
+                t("休眠会将背光调至 0，保留视频输出。仪表盘开启时可触摸唤醒，恢复原亮度。"),
                 "muted",
             )
         )
@@ -286,10 +293,16 @@ class DisplayPage(Gtk.Box):
             self._preview.update(self.host.collector.latest())
         first = self.host.cfg.dashboard_start
         current = dashboard.current_page if dashboard else first
-        status = "显示中" if dashboard else "未打开 · 启动页"
+        status = t("显示中") if dashboard else t("未打开 · 启动页")
         if dashboard and dashboard.sleeping:
-            status = "休眠中"
-        self._output_status.set_text(f"{status} · {DASHBOARD_PAGES[current]}")
+            status = t("休眠中")
+        self._output_status.set_text(
+            t(
+                "{status} · {page}",
+                status=status,
+                page=t(DASHBOARD_PAGES[current]),
+            )
+        )
         for name, button in self._page_buttons.items():
             button.set_css_classes(["accent-button" if name == current else "ghost-button"])
 
@@ -321,7 +334,7 @@ class DisplayPage(Gtk.Box):
         self._panel_brightness_status.set_text(state.status)
         self._panel_brightness_scale.set_sensitive(state.available)
         self._sleep_button.set_sensitive(state.available)
-        self._sleep_button.set_label("唤醒" if state.raw == 0 else "休眠")
+        self._sleep_button.set_label(t("唤醒") if state.raw == 0 else t("休眠"))
         value = f"{state.brightness}%" if state.raw is not None else "--"
         self._panel_brightness_value.set_text(value)
         if abs(self._panel_brightness_scale.get_value() - state.brightness) >= 1:
@@ -337,10 +350,15 @@ class DisplayPage(Gtk.Box):
         if signature != self._monitors_signature:
             self._monitors_signature = signature
             self._monitors = monitors
-            labels = ["自动（优先 MSI Vision，其次竖屏）"]
+            labels = [t("自动（优先 MSI Vision，其次竖屏）")]
             labels += [monitor_label(m, i) for i, m in enumerate(monitors)]
             if self.host.cfg.dashboard_monitor and pick_monitor(self.host.cfg) is None:
-                labels.append(f"未连接 · {self.host.cfg.dashboard_monitor}")
+                labels.append(
+                    t(
+                        "未连接 · {monitor}",
+                        monitor=self.host.cfg.dashboard_monitor,
+                    )
+                )
             self._syncing = True
             try:
                 self._monitor_dropdown.set_model(Gtk.StringList.new(labels))
@@ -371,7 +389,9 @@ class DisplayPage(Gtk.Box):
         if signature != self._backlight_signature:
             self._backlight_signature = signature
             self._backlight_displays = list(state.displays)
-            labels = [display.label for display in state.displays] or ["未检测到显示器"]
+            labels = [display.label for display in state.displays] or [
+                t("未检测到显示器")
+            ]
             self._syncing = True
             try:
                 self._backlight_dropdown.set_model(Gtk.StringList.new(labels))
@@ -418,11 +438,15 @@ class DisplayPage(Gtk.Box):
         can_restore = bool(self.host.panel.load_backup()) if not enabled else False
         self._panel_button.set_sensitive(enabled or can_restore)
         self._panel_status.set_text(
-            "前屏显示：已开启" if enabled else "前屏显示：已关闭"
+            t("前屏显示：已开启") if enabled else t("前屏显示：已关闭")
         )
-        self._panel_button.set_label("关闭前屏显示" if enabled else "恢复前屏显示")
+        self._panel_button.set_label(
+            t("关闭前屏显示") if enabled else t("恢复前屏显示")
+        )
         if not enabled and not can_restore:
-            self._panel_status.set_text("没有布局备份，请在系统显示设置中开启前屏")
+            self._panel_status.set_text(
+                t("没有布局备份，请在系统显示设置中开启前屏")
+            )
 
     # ------------------------------------------------------------ 回调
     def _on_monitor_changed(self, widget, _pspec) -> None:

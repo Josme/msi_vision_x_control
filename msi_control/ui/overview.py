@@ -11,6 +11,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk  # noqa: E402
 
+from ..i18n import localize_name, t  # noqa: E402
 from .widgets import (  # noqa: E402
     Bar,
     InfoRow,
@@ -57,8 +58,8 @@ class OverviewPage(Gtk.Box):
 
         root.append(
             page_header(
-                "性能概览",
-                "实时监控 CPU / GPU / 内存 / 存储与风扇",
+                t("性能概览"),
+                t("实时监控 CPU / GPU / 内存 / 存储与风扇"),
             )
         )
 
@@ -69,7 +70,7 @@ class OverviewPage(Gtk.Box):
         left.set_size_request(470, -1)
         top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=18)
         self._cpu_ring = RingGauge(
-            caption="CPU 温度", size="lg", min_height=270
+            caption=t("CPU 温度"), size="lg", min_height=270
         )
         self._cpu_ring.set_size_request(300, 300)
         self._cpu_ring.set_halign(Gtk.Align.CENTER)
@@ -78,7 +79,7 @@ class OverviewPage(Gtk.Box):
         freq_panel = Panel()
         freq_panel.set_valign(Gtk.Align.CENTER)
         freq_panel.set_hexpand(True)
-        freq_panel.append(label("CPU 频率", "muted"))
+        freq_panel.append(label(t("CPU 频率"), "muted"))
         self._freq_value = label("--", "value-huge")
         freq_panel.append(self._freq_value)
         self._freq_bar = Bar(color="#4cc9ff", min_height=5)
@@ -91,10 +92,10 @@ class OverviewPage(Gtk.Box):
         rings = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=18)
         rings.set_homogeneous(True)
         self._cpu_load_ring = RingGauge(
-            caption="CPU 负载", size="md", min_height=170
+            caption=t("CPU 负载"), size="md", min_height=170
         )
         self._gpu_load_ring = RingGauge(
-            caption="GPU 负载", size="md", min_height=170
+            caption=t("GPU 负载"), size="md", min_height=170
         )
         rings.append(self._cpu_load_ring)
         rings.append(self._gpu_load_ring)
@@ -104,32 +105,34 @@ class OverviewPage(Gtk.Box):
         right.set_hexpand(True)
         kpis = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
         kpis.set_homogeneous(True)
-        self._kpi_gpu = Kpi("GPU 使用", "%")
-        self._kpi_core = Kpi("CPU 核心温度", "°C")
-        self._kpi_socket = Kpi("CPU 脚座温度", "°C")
+        self._kpi_gpu = Kpi(t("GPU 使用"), "%")
+        self._kpi_core = Kpi(t("CPU 核心温度"), "°C")
+        self._kpi_socket = Kpi(t("CPU 脚座温度"), "°C")
         for widget in (self._kpi_gpu, self._kpi_core, self._kpi_socket):
             kpis.append(widget)
         right.append(kpis)
 
-        info_panel = Panel("硬件信息")
+        info_panel = Panel(t("硬件信息"))
         self._info_rows: dict[str, InfoRow] = {}
         for key, name in (
-            ("gpu_name", "GPU 名称"),
-            ("gpu_mem", "显存使用"),
-            ("gpu_power", "GPU 功耗"),
-            ("gpu_clock", "GPU 核心 / 显存频率"),
-            ("ram", "内存使用"),
-            ("disk", "系统盘"),
+            ("gpu_name", t("GPU 名称")),
+            ("gpu_mem", t("显存使用")),
+            ("gpu_power", t("GPU 功耗")),
+            ("gpu_clock", t("GPU 核心 / 显存频率")),
+            ("ram", t("内存使用")),
+            ("disk", t("系统盘")),
         ):
             row = InfoRow(name)
             self._info_rows[key] = row
             info_panel.append(row)
         right.append(info_panel)
 
-        fan_panel = Panel("风扇转速")
+        fan_panel = Panel(t("风扇转速"))
         self._fan_box = vbox(spacing=4)
         fan_panel.append(self._fan_box)
-        self._fan_empty = label("未检测到风扇（可加载 nct6775 / nct6683 模块）", "muted")
+        self._fan_empty = label(
+            t("未检测到风扇（可加载 nct6775 / nct6683 模块）"), "muted"
+        )
         self._fan_box.append(self._fan_empty)
         right.append(fan_panel)
 
@@ -165,13 +168,13 @@ class OverviewPage(Gtk.Box):
             f"{temp:.0f}" if temp is not None else "--",
             (temp or 0.0) / 100.0,
             color=temp_color(temp),
-            caption="CPU 温度",
+            caption=t("CPU 温度"),
         )
         self._cpu_load_ring.set_value(
             f"{snapshot.cpu_util:.0f}",
             snapshot.cpu_util / 100.0,
             unit="%",
-            caption="CPU 负载",
+            caption=t("CPU 负载"),
         )
 
         gpu = snapshot.gpu
@@ -180,7 +183,7 @@ class OverviewPage(Gtk.Box):
             f"{gpu_util:.0f}" if gpu_util is not None else "--",
             (gpu_util or 0.0) / 100.0,
             unit="%",
-            caption="GPU 负载",
+            caption=t("GPU 负载"),
         )
 
         if snapshot.cpu_freq:
@@ -189,16 +192,20 @@ class OverviewPage(Gtk.Box):
                 max(0.0, min(1.0, snapshot.cpu_freq / 6000.0))
             )
             self._freq_hint.set_text(
-                f"负载 {snapshot.load1:.1f} · {snapshot.process_count} 个进程"
+                t(
+                    "负载 {load:.1f} · {count} 个进程",
+                    load=snapshot.load1,
+                    count=snapshot.process_count,
+                )
             )
         else:
             self._freq_value.set_text("--")
-            self._freq_hint.set_text("无法读取 CPU 频率")
+            self._freq_hint.set_text(t("无法读取 CPU 频率"))
 
         self._kpi_gpu.set(
             f"{gpu_util:.0f}" if gpu_util is not None else "--",
             "%",
-            sub=gpu.name[:22] if gpu and gpu.name else "未检测到 NVIDIA GPU",
+            sub=gpu.name[:22] if gpu and gpu.name else t("未检测到 NVIDIA GPU"),
         )
         self._kpi_core.set(
             f"{temp:.0f}" if temp is not None else "--",
@@ -255,11 +262,13 @@ class OverviewPage(Gtk.Box):
             self._fan_box.remove(child)
         if not fans:
             self._fan_box.append(
-                label("未检测到风扇（可加载 nct6775 / nct6683 模块）", "muted")
+                label(
+                    t("未检测到风扇（可加载 nct6775 / nct6683 模块）"), "muted"
+                )
             )
             return
         for fan in fans[:7]:
-            name = getattr(fan, "label", "风扇")
+            name = localize_name(getattr(fan, "label", t("风扇")))
             rpm = getattr(fan, "rpm", None)
             row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
             row.add_css_class("info-row")

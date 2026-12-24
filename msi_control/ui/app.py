@@ -16,6 +16,7 @@ from .. import APP_ID, APP_NAME, __version__  # noqa: E402
 from ..backlight import BacklightService  # noqa: E402
 from ..config import Config  # noqa: E402
 from ..fan import FanService  # noqa: E402
+from ..i18n import set_language, t  # noqa: E402
 from ..lighting.service import LightingService  # noqa: E402
 from ..panel import PanelBacklight  # noqa: E402
 from ..stats import StatsCollector  # noqa: E402
@@ -41,6 +42,7 @@ class MsiControlApp(Gtk.Application):
             flags=Gio.ApplicationFlags.DEFAULT_FLAGS,
         )
         self.cfg = cfg
+        set_language(cfg.language)
         self.kiosk = kiosk
         self.windowed = windowed
         self.open_dashboard_on_start = dashboard
@@ -121,7 +123,7 @@ class MsiControlApp(Gtk.Application):
 
         monitor = pick_monitor(self.cfg)
         if monitor is None and not self.windowed:
-            log.warning("未找到副屏，请先通过 --page display 指定显示器")
+            log.warning(t("未找到副屏，请先通过 --page display 指定显示器"))
             return
         self.dashboard_window = DashboardWindow(
             self,
@@ -138,6 +140,31 @@ class MsiControlApp(Gtk.Application):
         if self.kiosk and self.window is None:
             self.quit()
 
+    def rebuild_window(self, page: str = "settings") -> bool:
+        """Recreate the main window so all labels use the new language."""
+        old = self.window
+        if old is None:
+            return False
+        had_dashboard = old.dashboard_open
+        if had_dashboard:
+            old.close_dashboard()
+        new_window = ControlWindow(
+            self,
+            self.cfg,
+            self.service,
+            self.collector,
+            self.backlight,
+            self.fans,
+            initial_page=page,
+        )
+        self.window = new_window
+        new_window.present()
+        old._skip_shutdown_cleanup = True
+        old.close()
+        if had_dashboard:
+            new_window.open_dashboard()
+        return False
+
     # ------------------------------------------------------------ 自检/截图
     def _take_screenshot(self) -> bool:
         """把界面渲染为 PNG（自检用，不依赖截图工具与 pycairo）。"""
@@ -152,7 +179,7 @@ class MsiControlApp(Gtk.Application):
 
             widget = target.get_child()
             if widget is None:
-                raise RuntimeError("窗口没有内容")
+                raise RuntimeError(t("窗口没有内容"))
             width = max(1, widget.get_width())
             height = max(1, widget.get_height())
             paintable = Gtk.WidgetPaintable.new(widget)
@@ -160,17 +187,24 @@ class MsiControlApp(Gtk.Application):
             paintable.snapshot(snapshot, width, height)
             node = snapshot.to_node()
             if node is None:
-                raise RuntimeError("无法生成渲染节点")
+                raise RuntimeError(t("无法生成渲染节点"))
 
             renderer = target.get_renderer()
             if renderer is None:
-                raise RuntimeError("窗口渲染器不可用")
+                raise RuntimeError(t("窗口渲染器不可用"))
             region = Graphene.Rect().init(0, 0, width, height)
             texture = renderer.render_texture(node, region)
             texture.save_to_png(path)
-            log.info("已保存界面截图：%s (%dx%d)", path, width, height)
+            log.info(
+                t(
+                    "已保存界面截图：{path} ({width}x{height})",
+                    path=path,
+                    width=width,
+                    height=height,
+                )
+            )
         except Exception as exc:
-            log.warning("截图失败：%s", exc)
+            log.warning("%s", t("截图失败：{error}", error=exc))
         GLib.timeout_add(300, self._quit_after_screenshot)
         return False
 
@@ -182,37 +216,39 @@ class MsiControlApp(Gtk.Application):
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="msi-control",
-        description="MSI 机箱灯效 + 副屏仪表盘控制器",
+        description=t("MSI 机箱灯效 + 副屏仪表盘控制器"),
     )
     parser.add_argument(
-        "--simulate", action="store_true", help="模拟灯控、风扇和前屏背光"
+        "--simulate", action="store_true", help=t("模拟灯控、风扇和前屏背光")
     )
     parser.add_argument(
-        "--kiosk", action="store_true", help="仅全屏显示副屏仪表盘（适合开机自启）"
+        "--kiosk", action="store_true", help=t("仅全屏显示副屏仪表盘（适合开机自启）")
     )
     parser.add_argument(
-        "--dashboard", action="store_true", help="启动后立即打开副屏仪表盘"
+        "--dashboard", action="store_true", help=t("启动后立即打开副屏仪表盘")
     )
     parser.add_argument(
-        "--windowed", action="store_true", help="仪表盘以窗口方式显示（调试用，不占满全屏）"
+        "--windowed", action="store_true", help=t("仪表盘以窗口方式显示（调试用，不占满全屏）")
     )
     parser.add_argument(
         "--page",
         choices=("overview", "hub", "lighting", "fan", "display", "settings"),
         default="overview",
-        help="启动时打开的功能页（默认性能概览）",
+        help=t("启动时打开的功能页（默认性能概览）"),
     )
     parser.add_argument(
         "--screenshot",
         metavar="PATH",
-        help="启动后把主界面保存为 PNG 并退出（自检用）",
+        help=t("启动后把主界面保存为 PNG 并退出（自检用）"),
     )
-    parser.add_argument("--debug", action="store_true", help="输出调试日志")
+    parser.add_argument("--debug", action="store_true", help=t("输出调试日志"))
     parser.add_argument("--version", action="version", version=f"{APP_NAME} {__version__}")
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
+    cfg = Config.load()
+    set_language(cfg.language)
     args = parse_args(sys.argv[1:] if argv is None else argv)
     logging.basicConfig(
         level=logging.DEBUG if args.debug else logging.INFO,
@@ -220,7 +256,6 @@ def main(argv: list[str] | None = None) -> int:
         datefmt="%H:%M:%S",
     )
 
-    cfg = Config.load()
     if args.simulate:
         cfg.simulate = True
 

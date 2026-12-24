@@ -24,6 +24,7 @@ import re
 import threading
 import time
 
+from ..i18n import t
 from .client import OpenRGBError
 from .protocol import Color, Device, LED, Mode, Zone
 
@@ -157,17 +158,22 @@ class Msi761Controller:
             path = hidraw_path()
             if not path:
                 raise OpenRGBError(
-                    "未找到 1462:921b 的 hidraw 节点（确认 USB 设备存在）"
+                    t("未找到 1462:921b 的 hidraw 节点（确认 USB 设备存在）")
                 )
             try:
                 fd = os.open(path, os.O_RDWR)
             except PermissionError as exc:
                 raise OpenRGBError(
-                    f"没有权限访问 {path}：请安装 udev 规则（./install.sh）"
-                    "或重新插拔 USB 设备"
+                    t(
+                        "没有权限访问 {path}：请安装 udev 规则（./install.sh）"
+                        "或重新插拔 USB 设备",
+                        path=path,
+                    )
                 ) from exc
             except OSError as exc:
-                raise OpenRGBError(f"打开 {path} 失败：{exc}") from exc
+                raise OpenRGBError(
+                    t("打开 {path} 失败：{error}", path=path, error=exc)
+                ) from exc
 
             self._fd = fd
             self._path = path
@@ -196,21 +202,25 @@ class Msi761Controller:
     # ------------------------------------------------------------ 协议收发
     def _send(self, payload: bytes) -> None:
         if self._fd is None:
-            raise OpenRGBError("MSI 灯控未连接")
+            raise OpenRGBError(t("MSI 灯控未连接"))
         try:
             fcntl.ioctl(self._fd, hidioctl_set_feature(len(payload)), payload)
         except OSError as exc:
-            raise OpenRGBError(f"发送 HID 数据失败：{exc}") from exc
+            raise OpenRGBError(
+                t("发送 HID 数据失败：{error}", error=exc)
+            ) from exc
 
     def read_feature(self, length: int = PACKET_SIZE) -> bytes:
         if self._fd is None:
-            raise OpenRGBError("MSI 灯控未连接")
+            raise OpenRGBError(t("MSI 灯控未连接"))
         buf = bytearray(length)
         buf[0] = 0x51
         try:
             fcntl.ioctl(self._fd, hidioctl_get_feature(length), buf, True)
         except OSError as exc:
-            raise OpenRGBError(f"读取 HID 数据失败：{exc}") from exc
+            raise OpenRGBError(
+                t("读取 HID 数据失败：{error}", error=exc)
+            ) from exc
         return bytes(buf)
 
     def _flush(self, force: bool = False) -> None:
@@ -283,7 +293,9 @@ class Msi761Controller:
     ) -> Mode:
         with self._lock:
             if not (0 <= mode_index < len(device.modes)):
-                raise OpenRGBError(f"模式下标越界：{mode_index}")
+                raise OpenRGBError(
+                    t("模式下标越界：{index}", index=mode_index)
+                )
             mode = device.modes[mode_index]
             if brightness is not None:
                 self._brightness = max(0, min(100, int(brightness)))
@@ -301,7 +313,9 @@ class Msi761Controller:
     ) -> None:
         with self._lock:
             if not (0 <= zone_index < len(self.zone_leds)):
-                raise OpenRGBError(f"区域下标越界：{zone_index}")
+                raise OpenRGBError(
+                    t("区域下标越界：{index}", index=zone_index)
+                )
             count = self.zone_leds[zone_index]
             padded = list(colors)[:count]
             padded.extend([(0, 0, 0)] * (count - len(padded)))
@@ -329,7 +343,7 @@ class Msi761Controller:
                 self.update_zone_leds(device, index, colors)
                 return
             offset += count
-        raise OpenRGBError(f"灯珠下标越界：{led_index}")
+        raise OpenRGBError(t("灯珠下标越界：{index}", index=led_index))
 
     def set_zone_color(self, device: Device, zone_index: int, color: Color) -> None:
         count = self.zone_leds[zone_index]
