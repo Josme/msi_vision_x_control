@@ -61,11 +61,16 @@ int main(void)
     assert(vision_probe(&data) && vision_customer_id == 0x20d);
     data.customer_id = 0x805;
     assert(!vision_probe(&data) && vision_customer_id == 0x805);
-    data.customer_id = 0x201;
+    data.customer_id = 0x29e;
     data.addr = 0xa20;
     assert(!vision_probe(&data) && vision_customer_id == 0x805);
     data.addr = 0xa24;
-    assert(vision_probe(&data) && vision_customer_id == 0x201 && !writes);
+    data.customer_id = 0x29f;
+    assert(!vision_probe(&data) && vision_customer_id == 0x29f);
+    data.customer_id = 0x201;
+    assert(vision_probe(&data) && vision_customer_id == 0x201);
+    data.customer_id = 0x29e;
+    assert(vision_probe(&data) && vision_customer_id == 0x29e && !writes);
     assert(msi_vision_brightness_show(&dev, NULL, buf) == 4 && !strcmp(buf, "221\n"));
     assert(msi_vision_brightness_store(&dev, NULL, "256", 3) == -ERANGE);
     for (fail_port = 0xa24; fail_port <= 0xa25; fail_port++)

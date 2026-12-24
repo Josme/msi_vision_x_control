@@ -214,8 +214,8 @@ immediately; the selection is stored in `language` in `config.json`.
 ### Bottom Line: Ubuntu 24.04 Default Kernel Can Read but Cannot Write
 
 This **MEG Z890 Vision X AI 2nd (MS-B921)**, like other MSI Z890 boards of the same
-generation, uses the **Nuvoton NCT6687D-R** (MSI-customized EC, customer ID commonly
-`0x20d`). The `nct6683` driver in the Ubuntu 24.04 default kernel has two limitations
+generation, uses the **Nuvoton NCT6687D-R** (MSI-customized EC, customer ID
+`0x029E` observed on this unit). The `nct6683` driver in the Ubuntu 24.04 default kernel has two limitations
 for it:
 
 > Always rely on the actual output of `grep . /sys/class/hwmon/hwmon*/name` on Ubuntu.
@@ -473,7 +473,9 @@ is bound. If the extension detects the controller but no brightness node appears
 `status` reports the EC customer ID from the read-only `vision_customer_id`
 parameter. Include that value with the logs. The extension only enables itself for MS-B921, a
 matching product name, NCT6687, port base 0xA20, and known MSI customer IDs
-(0x200, 0x201, 0x207, 0x20D). If the firmware ID or port differs, verify separately.
+(0x200, 0x201, 0x207, 0x20D, 0x029E). If an older extension reports `0x029E` but no
+brightness node, rebuild and reinstall the updated extension, then reboot.
+Other firmware IDs or ports require separate verification.
 Do not write guessed values to a touchscreen, lighting controller, another computer's
 EC, or generic fan PWM.
 

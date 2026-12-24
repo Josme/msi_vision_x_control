@@ -170,7 +170,7 @@ English 之间切换，立即生效并保存到 `config.json` 的 `language` 字
 ### 先看结论：Ubuntu 24.04 默认内核「能读、不能写」
 
 这台 **MEG Z890 Vision X AI 2nd（MS-B921）** 与同代 MSI Z890 一样，使用
-**Nuvoton NCT6687D-R**（MSI 定制 EC，customer ID 常见为 `0x20d`）。
+**Nuvoton NCT6687D-R**（MSI 定制 EC，本机实测客户 ID 为 `0x029E`）。
 Ubuntu 24.04 默认内核的 `nct6683` 驱动对它存在两个限制：
 
 > 最终以 Ubuntu 下 `grep . /sys/class/hwmon/hwmon*/name` 的实际输出为准。
@@ -393,7 +393,8 @@ python3 -m msi_control --page display --dashboard
 驱动模块已加载不代表控制器已绑定。如果扩展匹配到了控制器但没有注册背光节点，
 `status` 会显示只读参数 `vision_customer_id` 记录的 EC 客户 ID。请保留该值及内核日志用于排查。
 扩展仅对 MS-B921、匹配的产品名、NCT6687、端口基址 0xA20，以及已知的 MSI 客户 ID
-（0x200、0x201、0x207、0x20D）开放。若固件 ID 或端口不同，需另行核实。
+（0x200、0x201、0x207、0x20D、0x029E）开放。若旧版扩展报告 `0x029E` 但没有背光节点，
+请重新编译、安装新版扩展并重启。其他固件 ID 或端口需另行核实。
 不要向触摸屏、灯控器、其他电脑的 EC 或通用风扇 PWM 写入猜测值。
 
 #### Windows 控制链证据

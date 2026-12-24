@@ -16,12 +16,13 @@ static bool vision_probe(struct nct6683_data *data)
 		return false;
 
 	vision_customer_id = data->customer_id;
-	/* MSI customer IDs in upstream nct6683, including newer firmware. */
+	/* Upstream MSI customer IDs plus 0x29e observed on MS-B921. */
 	switch (data->customer_id) {
 	case 0x200:
 	case 0x201:
 	case 0x207:
 	case 0x20d:
+	case 0x29e:
 		return true;
 	default:
 		return false;
