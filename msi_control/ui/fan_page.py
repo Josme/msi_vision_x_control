@@ -295,10 +295,14 @@ class FanPage(Gtk.Box):
 
     def _sync_curve(self, state) -> None:
         channel = self._selected_channel
+        fan = state.fan_map.get(channel)
+        writable = bool(fan and fan.writable)
+        self._curve_switch.set_sensitive(writable)
+        self._source_dropdown.set_sensitive(writable)
+        self._curve.set_sensitive(writable)
         if channel is None:
             self._curve_title.set_text(t("未选择风扇"))
             return
-        fan = state.fan_map.get(channel)
         self._curve_title.set_text(
             localize_name(fan.label) if fan else t("风扇 {channel}", channel=channel)
         )
@@ -320,7 +324,7 @@ class FanPage(Gtk.Box):
         try:
             if self._source_dropdown.get_selected() != index:
                 self._source_dropdown.set_selected(index)
-            enabled = bool(self.host.cfg.fan_curve_enabled.get(str(channel), True))
+            enabled = writable and self.host.cfg.fan_curve_enabled.get(str(channel), True)
             if self._curve_switch.get_active() != enabled:
                 self._curve_switch.set_active(enabled)
         finally:

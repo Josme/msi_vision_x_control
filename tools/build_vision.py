@@ -12,21 +12,45 @@ from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = "drivers/hwmon/nct6683.c"
-LINUX_70_URL = (
-    "https://kernel.googlesource.com/pub/scm/linux/kernel/git/torvalds/linux/"
-    f"+/refs/tags/v7.0/{DRIVER}?format=TEXT"
-)
+LINUX_BASE = "https://kernel.googlesource.com/pub/scm/linux/kernel/git/torvalds/linux/+"
+LINUX_70_URL = f"{LINUX_BASE}/refs/tags/v7.0/{DRIVER}?format=TEXT"
 LINUX_70_SHA256 = "7d7f50b9c8418697c7fb34154078ce65a9393cbe436f5c9149c31ad89b58ce78"
+FAN_REVISION = "19ccdec18fd37b0d8444f1eccf231f2e344450a2"
+FAN_SHA256 = "710d47307caf76f560aa949df082aa1890d7e5d34696e94833eda14c3c9d7bf9"
 
 
-def fetch_source(version: str) -> str:
+def fetch_source(version: str, *, fans: bool = False) -> str:
     if version != "7.0.0":
         raise ValueError("--fetch 仅支持 7.0.0，请用 --source 指定匹配的内核源码")
-    with urlopen(LINUX_70_URL, timeout=20) as response:
-        source = base64.b64decode(response.read(128 * 1024).strip(), validate=True)
-    if hashlib.sha256(source).hexdigest() != LINUX_70_SHA256:
-        raise ValueError("Linux v7.0 nct6683.c 校验失败，已停止构建")
+    url = LINUX_70_URL
+    if fans:
+        url = f"{LINUX_BASE}/{FAN_REVISION}/{DRIVER}?format=TEXT"
+    with urlopen(url, timeout=20) as response:
+        payload = response.read(128 * 1024).strip()
+    source = base64.b64decode(payload, validate=True)
+    if hashlib.sha256(source).hexdigest() != (FAN_SHA256 if fans else LINUX_70_SHA256):
+        raise ValueError("nct6683.c 校验失败，已停止构建")
     return source.decode()
+
+
+def backport_fans(source: str) -> str:
+    edits = {
+        "nct6687dr_setup_src(data);": (
+            "nct6687dr_setup_src(data);\n\tvision_setup_fans(data);"
+        ),
+        "devm_kzalloc_obj(dev, *group)": "devm_kzalloc(dev, sizeof(*group), GFP_KERNEL)",
+        "devm_kzalloc_objs(dev, *attrs, repeat * count + 1)": (
+            "devm_kcalloc(dev, repeat * count + 1, sizeof(*attrs), GFP_KERNEL)"
+        ),
+        "devm_kzalloc_obj(dev, struct nct6683_data)": (
+            "devm_kzalloc(dev, sizeof(*data), GFP_KERNEL)"
+        ),
+    }
+    for marker, replacement in edits.items():
+        if source.count(marker) != 1:
+            raise ValueError(f"不兼容的风扇驱动源码，无法定位 {marker}")
+        source = source.replace(marker, replacement)
+    return source
 
 
 def extend(source: str) -> str:
@@ -71,6 +95,7 @@ def main():
     inputs = parser.add_mutually_exclusive_group()
     inputs.add_argument("--source", type=Path, help="对应内核的源码目录、源码压缩包或 nct6683.c")
     inputs.add_argument("--fetch", action="store_true", help="下载并校验 Linux v7.0 的 nct6683.c")
+    inputs.add_argument("--fans", action="store_true", help="下载并校验支持风扇控制的上游驱动，适配 7.0.0")
     parser.add_argument("--output", type=Path, default=ROOT / "build" / release)
     args = parser.parse_args()
     if not (args.headers / "Makefile").exists():
@@ -81,7 +106,9 @@ def main():
             parser.error("nct6683 已编入内核，不能用外部模块替换")
     version = release.split("-")[0]
     try:
-        if args.fetch:
+        if args.fans:
+            source = backport_fans(fetch_source(version, fans=True))
+        elif args.fetch:
             source = fetch_source(version)
         else:
             path = args.source
@@ -100,7 +127,10 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     (out / "nct6683.c").write_text(code)
     (out / "vision.h").write_bytes((ROOT / "kernel/vision.h").read_bytes())
-    (out / "Kbuild").write_text("obj-m += nct6683.o\n")
+    kbuild = "obj-m += nct6683.o\n"
+    if args.fans:
+        kbuild += "ccflags-y += -DMSI_VISION_FANS=1\n"
+    (out / "Kbuild").write_text(kbuild)
     subprocess.run(["make", "-C", str(args.headers), f"M={out}", "modules"], check=True)
     print(out / "nct6683.ko")
 

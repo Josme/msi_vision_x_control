@@ -111,6 +111,7 @@ msi-control                 # Open the MSI Center-style console
 msi-control --simulate      # Preview lighting/fan UI without hardware (5 virtual fans)
 msi-control --page fan      # Open Cooling Wizard directly
 msi-control --kiosk         # Show only the full-screen secondary display dashboard (autostart)
+msi-control --tray          # Keep only a status bar icon; click it to open the window (autostart mode)
 ```
 
 `install.sh` does the following:
@@ -121,7 +122,15 @@ msi-control --kiosk         # Show only the full-screen secondary display dashbo
 4. Tries to load the `nct6775` / `nct6683` modules, creates the `msi-fan` group, and
    installs the fan permission script and udev rules (permissions only fix file
    permissions and do not make a read-only PWM driver writable);
-5. Generates the `msi-control` command and desktop entry.
+5. Generates the `msi-control` command and desktop entry;
+6. Configures autostart: logs in with `--tray`, stays in the status bar, and opens
+   the main window when you click the status bar icon (`--no-autostart` skips it;
+   `--autostart` instead opens the full-screen secondary display dashboard at login,
+   while the status bar icon can still open the main window).
+
+When the tray icon is available, left-click the status bar icon to open the main
+window, and closing the main window hides it to the status bar instead of quitting.
+Right-click the status bar icon and choose "Quit MSI Control" to exit.
 
 Fan permissions require a re-login (for the `msi-fan` group to take effect), or
 re-running `./install.sh`: the installer uses `setfacl` to grant the current user
@@ -138,6 +147,7 @@ Other options:
 | --- | --- |
 | `--simulate` | Use built-in virtual lighting devices (MSI motherboard + memory) |
 | `--kiosk` | Start only the full-screen secondary display dashboard |
+| `--tray` | Start in the status bar without opening the main window (default autostart mode) |
 | `--dashboard` | Start the main window and immediately open the secondary display |
 | `--windowed` | Show the dashboard in a window (debugging, not full-screen) |
 | `--page PAGE` | Startup page: `overview` / `hub` / `lighting` / `fan` / `display` / `settings` |
@@ -271,9 +281,42 @@ Typical read-only output (indicates writes are unavailable):
 # no pwm1_enable / pwm11_enable
 ```
 
-If `pwmN_enable` is present and `pwmN` is `-rw-rw-r--` (or writable by the current
-user), the kernel already includes the MSI fan control patches, and the app's full
-functionality is available.
+On NCT6687 the app requires both `pwmN` and `pwmN_enable` to be writable and
+the current mode to be 1 or 2 for each channel.
+
+### Experimental MS-B921 Fan and Backlight Driver
+
+On Ubuntu 24.04 HWE `7.0.0`, `--fans` downloads a pinned, checksum-verified
+upstream `nct6683` with manual fan control and automatic mode restoration.
+It retains the display extension. **Upstream does not list this board's `0x029E`
+firmware. Physical fan control is unverified.** Do not use `force=1` for this.
+Select BIOS mode and exit any fan control apps before installing.
+
+```bash
+python3 tools/build_vision.py --fans
+bash tools/install_vision.sh --sign-mok --prepared
+```
+
+These commands assume an enrolled Ubuntu MOK. For other signing options see
+[backlight installation](#ms-b921-front-panel-backlight). Reboot, then check
+the interface as a regular user without writing to hardware:
+
+```bash
+python3 tools/fan_probe.py
+python3 -m msi_control.panel status
+cat /sys/module/nct6683/parameters/vision_fan_mask
+```
+
+Only present CPU and chassis channels passing the seven-point PWM curve checks
+on the matching board, chip and port are candidates. Bit 0 is `pwm1`, and so on.
+A zero mask means no channels passed: stay in BIOS mode. The pump (`pwm2`) and
+firmware curves stay read-only. The `msi-fan` group only gets access to duty
+and mode nodes already writable by the driver. Before enabling control, select
+one known controllable fan. Observe RPM and temperature, then switch back to
+BIOS mode and verify recovery. Stop and reboot if readings are unexpected.
+
+To revert to backlight only, run `bash tools/install_vision.sh --sign-mok --fetch`
+and reboot.
 
 ### Options
 
@@ -292,8 +335,7 @@ functionality is available.
      (Hamza Mahfooz, 2026-10)
    - `hwmon: (nct6683) Report the fan curves of MSI boards with NCT6687D-R`
      (Tomasz Bojanowski, 2026-11)
-   - Once these patches land in mainline, use a newer kernel that includes them (or
-     build an out-of-tree `nct6683` module) to write PWM. Pay attention to Secure
+   - Verify that the driver supports this board's EC customer ID. Pay attention to Secure
      Boot module signing, NVIDIA drivers, and compatibility with Ubuntu 24.04
      userspace; replacing the kernel with an arbitrary 7.x kernel is not recommended.
 

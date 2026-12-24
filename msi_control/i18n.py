@@ -392,6 +392,12 @@ _EN: dict[str, str] = {
     "内核没有暴露 pwm 控制节点，只能监控转速。": (
         "The kernel does not expose pwm control nodes; monitoring only."
     ),
+    "MS-B921 只读监控：当前驱动仅支持背光，请安装风扇版扩展。": (
+        "MS-B921 is read-only: the current driver only supports backlight control. Install the fan extension."
+    ),
+    "MS-B921 只读监控：没有通道通过固件曲线检查，保留 BIOS 控制。": (
+        "MS-B921 is read-only: no channel passed the firmware curve checks. Fans remain under BIOS control."
+    ),
     "NCT6687D 在当前内核上是只读监控：驱动没有 pwmN_enable。Ubuntu 24.04 的 nct6683 尚未包含 MSI 风扇控制补丁；请继续使用 BIOS 风扇曲线，或换用带该补丁的新内核。": (
         "The NCT6687D is read-only on the current kernel: the driver has no pwmN_enable. "
         "Ubuntu 24.04's nct6683 does not yet include the MSI fan control patches; "
@@ -652,4 +658,15 @@ _EN: dict[str, str] = {
         "Save the main window to PNG and exit (self-check)"
     ),
     "输出调试日志": "Enable debug logging",
+
+    # ---------------------------------------------------------------- 托盘 / 自启
+    "启动时只驻留状态栏，不打开主窗口（适合开机自启）": (
+        "Start in the status bar without opening the main window (for autostart)"
+    ),
+    "打开主界面": "Open Main Window",
+    "退出 MSI Control": "Quit MSI Control",
+    "无法创建状态栏图标：{error}": "Unable to create status bar icon: {error}",
+    "未找到状态栏托盘服务，已打开主窗口": (
+        "Status bar tray service not found; opened the main window instead"
+    ),
 }

@@ -6,9 +6,12 @@ import time
 import stat
 from pathlib import Path
 
+import pytest
+
 from msi_control.config import Config
 from msi_control.fan import (
     FanCurve,
+    FanError,
     FanService,
     HwmonBackend,
     PRESETS,
@@ -137,6 +140,75 @@ def test_msi_nct6687_driver_read_only_explained(tmp_path):
     assert "只读" in snapshot.control_reason
     assert "NCT6687D" in snapshot.control_reason
     assert "Ubuntu 24.04" in snapshot.control_reason
+
+
+def test_ms_b921_distinguishes_fan_extension_and_rejected_curves(tmp_path):
+    device = make_hwmon(tmp_path, "nct6687", pwm_enable=False)
+    params = device / "device/driver/module/parameters"
+    _write(params / "vision_customer_id", "670")
+    backend = HwmonBackend(tmp_path)
+    assert "风扇版" in backend.detect().control_reason
+    _write(params / "vision_fan_mask", "0")
+    assert "曲线检查" in backend.snapshot().control_reason
+    assert not backend.snapshot().controllable
+
+
+def test_nct6687_requires_mode_for_each_pwm(tmp_path):
+    device = make_hwmon(tmp_path, "nct6687", enabled=2)
+    (device / "pwm1_enable").unlink()
+    backend = HwmonBackend(tmp_path)
+    snapshot = backend.detect()
+    assert not snapshot.fans[0].writable
+    assert snapshot.fans[1].writable
+    with pytest.raises(FanError):
+        backend.set_percent(1, 70)
+    assert (device / "pwm1").read_text() == "128"
+
+
+def test_nct6687_restores_firmware_from_manual(tmp_path):
+    device = make_hwmon(tmp_path, "nct6687", enabled=1)
+    backend = HwmonBackend(tmp_path)
+    backend.set_percent(1, 70)
+    backend.restore_all()
+    assert (device / "pwm1_enable").read_text().strip() == "2"
+
+
+def test_partial_fan_write_failure_restores_all(tmp_path, monkeypatch):
+    device = make_hwmon(tmp_path, "nct6687", enabled=2)
+    backend = HwmonBackend(tmp_path)
+    service = FanService(Config(fan_control_enabled=True), backend=backend)
+    original_write = backend._write
+
+    def reject_second(path, value):
+        if path.name == "pwm2":
+            raise FanError("fan 2 rejected")
+        original_write(path, value)
+
+    monkeypatch.setattr(backend, "_write", reject_second)
+    service._do_tick()
+    assert service.state().error == "fan 2 rejected"
+    assert not service.state().enabled
+    assert not backend.touched
+    for channel in (1, 2):
+        assert (device / f"pwm{channel}_enable").read_text().strip() == "2"
+
+
+def test_failed_restore_can_be_retried(tmp_path):
+    device = make_hwmon(tmp_path, "nct6687", enabled=2)
+    backend = HwmonBackend(tmp_path)
+    service = FanService(Config(fan_control_enabled=True), backend=backend)
+    service._do_tick()
+    assert backend.touched == (1, 2)
+    (device / "pwm1_enable").unlink()
+    service._do_tick()
+    assert service.state().error and not service.state().enabled
+    assert backend.touched == (1,)
+    assert (device / "pwm2_enable").read_text().strip() == "2"
+    _write(device / "pwm1_enable", "1")
+    service._do_tick()
+    assert not backend.touched
+    assert not service.state().enabled
+    assert (device / "pwm1_enable").read_text().strip() == "2"
 
 
 def test_backend_missing_chip(tmp_path):

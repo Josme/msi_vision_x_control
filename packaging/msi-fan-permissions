@@ -26,25 +26,22 @@ for hw in /sys/class/hwmon/hwmon*; do
         *) continue ;;
     esac
 
-    # pwmN、pwmN_enable 需要写；fan/temp 只读。
-    find "$hw" -maxdepth 1 -type f \
-        \( -name 'pwm[0-9]*' -o -name 'fan[0-9]*_input' \
-           -o -name 'temp[0-9]*_input' -o -name 'temp[0-9]*_label' \
-           -o -name 'fan[0-9]*_label' \) \
-        -exec chgrp "$GROUP" {} + 2>/dev/null || true
-    find "$hw" -maxdepth 1 -type f \
-        \( -name 'pwm[0-9]*' -o -name 'fan[0-9]*_input' \
-           -o -name 'temp[0-9]*_input' -o -name 'temp[0-9]*_label' \
-           -o -name 'fan[0-9]*_label' \) \
-        -exec chmod 0664 {} + 2>/dev/null || true
-
-    # sudo 安装时同时给当前用户 ACL，免去重新登录。
-    if [ -n "$USER_NAME" ] && command -v setfacl >/dev/null 2>&1; then
-        find "$hw" -maxdepth 1 -type f \
-            \( -name 'pwm[0-9]*' -o -name 'fan[0-9]*_input' \
-               -o -name 'temp[0-9]*_input' \) \
-            -exec setfacl -m "u:${USER_NAME}:rw" {} + 2>/dev/null || true
-    fi
+    for node in "$hw"/pwm[0-9]*; do
+        [ -f "$node" ] || continue
+        number=${node##*/pwm}
+        number=${number%_enable}
+        case "$number" in ''|*[!0-9]*) continue ;; esac
+        case "$name" in
+            nct668*) [ -f "$hw/pwm${number}_enable" ] || continue ;;
+        esac
+        mode=$(stat -c %a "$node") || continue
+        [ $((0$mode & 0200)) -ne 0 ] || continue
+        chgrp "$GROUP" "$node"
+        chmod g+rw "$node"
+        if [ -n "$USER_NAME" ] && command -v setfacl >/dev/null 2>&1; then
+            setfacl -m "u:${USER_NAME}:rw" "$node" 2>/dev/null || true
+        fi
+    done
 done
 
 exit 0

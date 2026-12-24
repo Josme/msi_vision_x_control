@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # MSI Control 一键安装脚本
 #
-#   ./install.sh                          # 安装依赖 + OpenRGB + 桌面入口
+#   ./install.sh                          # 安装依赖 + OpenRGB + 桌面入口 + 状态栏开机自启
 #   ./install.sh --no-openrgb             # 跳过 OpenRGB（已自行安装）
-#   ./install.sh --autostart              # 额外安装副屏仪表盘开机自启
+#   ./install.sh --no-autostart           # 不设置开机自启
+#   ./install.sh --autostart              # 开机自启直接全屏显示副屏仪表盘（替代默认托盘自启）
 #   ./install.sh --openrgb-appimage FILE  # 用本地已下载的 OpenRGB AppImage 安装（离线可用）
 #
 # 说明：
@@ -21,11 +22,16 @@ ICON_NAME="preferences-desktop-display"
 
 INSTALL_OPENRGB=1
 INSTALL_AUTOSTART=0
+INSTALL_TRAY_AUTOSTART=1
 OPENRGB_APPIMAGE=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --no-openrgb) INSTALL_OPENRGB=0 ;;
+        --no-autostart)
+            INSTALL_TRAY_AUTOSTART=0
+            INSTALL_AUTOSTART=0
+            ;;
         --autostart)  INSTALL_AUTOSTART=1 ;;
         --openrgb-appimage)
             shift
@@ -33,7 +39,7 @@ while [[ $# -gt 0 ]]; do
             OPENRGB_APPIMAGE="$1"
             ;;
         -h|--help)
-            sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *) echo "未知参数：$1" >&2; exit 1 ;;
@@ -312,15 +318,34 @@ ok "已安装桌面入口"
 
 if [[ "$INSTALL_AUTOSTART" -eq 1 ]]; then
     mkdir -p "$AUTOSTART_DIR"
+    rm -f "$AUTOSTART_DIR/msi-control.desktop"
     cat > "$AUTOSTART_DIR/msi-control-dashboard.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=MSI Control Dashboard
+Comment=MSI Control secondary display dashboard (autostart)
 Exec=${BIN_DIR}/msi-control --kiosk
+Icon=${ICON_NAME}
+Terminal=false
 X-GNOME-Autostart-enabled=true
 NoDisplay=true
 EOF
-    ok "已设置开机自动打开副屏仪表盘（删除 ~/.config/autostart/msi-control-dashboard.desktop 可取消）"
+    ok "已设置开机自动打开副屏仪表盘（状态栏图标仍可打开主界面；删除 ~/.config/autostart/msi-control-dashboard.desktop 可取消）"
+elif [[ "$INSTALL_TRAY_AUTOSTART" -eq 1 ]]; then
+    mkdir -p "$AUTOSTART_DIR"
+    rm -f "$AUTOSTART_DIR/msi-control-dashboard.desktop"
+    cat > "$AUTOSTART_DIR/msi-control.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=MSI Control
+Comment=MSI Center-style control for Mystic Light, fans and the secondary display
+Exec=${BIN_DIR}/msi-control --tray
+Icon=${ICON_NAME}
+Terminal=false
+X-GNOME-Autostart-enabled=true
+NoDisplay=true
+EOF
+    ok "已设置开机自启：登录后驻留状态栏，点击托盘图标可打开主界面"
 fi
 
 # ---------------------------------------------------------------- OpenRGB 服务
@@ -359,7 +384,8 @@ cat <<EOF
   1) 重新登录（让 i2c/plugdev/msi-fan 组生效）
   2) 启动灯光服务：openrgb --server
      或：systemctl --user enable --now openrgb-server
-  3) 运行控制台：msi-control
+  3) 运行控制台：msi-control（或点击状态栏图标打开界面）
+      登录后程序会驻留状态栏，关闭主窗口会最小化回状态栏
       无硬件时可先试：msi-control --simulate
   4) 打开「酷冷指南」确认 RPM；若「MSI Center 模式」灰色，
      说明 Ubuntu 24.04 的 nct6683 对 NCT6687D 只读，详见 README「风扇控制说明」

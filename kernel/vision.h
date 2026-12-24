@@ -29,6 +29,36 @@ static bool vision_probe(struct nct6683_data *data)
 	}
 }
 
+#if defined(MSI_VISION_FANS) && MSI_VISION_FANS
+static unsigned int vision_fan_mask;
+module_param(vision_fan_mask, uint, 0444);
+
+static void vision_setup_fans(struct nct6683_data *data)
+{
+	struct nct6687dr_curve curve;
+	u16 candidates;
+	int channel;
+
+	if (data->customer_id != 0x29e || !vision_probe(data))
+		return;
+
+	candidates = data->have_fan & (data->have_pwm | GENMASK(15, 10)) &
+		     NCT6687DR_FAN_CTRL_MASK & ~BIT(1);
+	for (channel = 0; channel < NCT6683_NUM_REG_FAN; channel++) {
+		if (!(candidates & BIT(channel)) ||
+		    !nct6687dr_curve_read(data, channel, &curve) ||
+		    !nct6687dr_curve_valid(&curve) ||
+		    !curve.temp[NCT6687DR_CURVE_POINTS - 1] ||
+		    !curve.pwm[NCT6687DR_CURVE_POINTS - 1])
+			continue;
+		data->have_fan_ctrl |= BIT(channel);
+		data->have_curve |= BIT(channel);
+		data->have_pwm |= BIT(channel);
+	}
+	vision_fan_mask = data->have_fan_ctrl;
+}
+#endif
+
 /* The regular hwmon routines leave the previous page selected. Release it
  * under their lock, check both selectors before accessing data, and leave
  * the port idle as CC_Engine does. Never expose arbitrary EC addresses.

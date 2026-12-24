@@ -377,6 +377,10 @@ class HwmonBackend:
     def chip(self) -> str:
         return self._chip
 
+    @property
+    def _is_nct668x(self) -> bool:
+        return self._chip.lower().startswith(("nct6683", "nct6686", "nct6687"))
+
     def detect(self) -> FanSnapshot:
         self._path = None
         self._chip = ""
@@ -489,6 +493,8 @@ class HwmonBackend:
             pwm_path = path / f"pwm{channel}"
             enable_path = path / f"pwm{channel}_enable"
             writable = pwm_path.is_file() and os.access(pwm_path, os.W_OK)
+            if self._is_nct668x and enable not in (1, 2):
+                writable = False
             if enable_path.is_file():
                 writable = writable and os.access(enable_path, os.W_OK)
             percent = None
@@ -528,9 +534,15 @@ class HwmonBackend:
             for fan in fans
             if fan.pwm is not None
         )
-        chip = (self._chip or "").lower()
-        if chip.startswith(("nct6683", "nct6686", "nct6687")):
+        if self._is_nct668x:
             if not has_enable:
+                params = path / "device/driver/module/parameters"
+                if _read_int(params / "vision_customer_id") == 0x29E:
+                    mask = _read_int(params / "vision_fan_mask")
+                    if mask is None:
+                        return t("MS-B921 只读监控：当前驱动仅支持背光，请安装风扇版扩展。")
+                    if mask == 0:
+                        return t("MS-B921 只读监控：没有通道通过固件曲线检查，保留 BIOS 控制。")
                 return t(
                     "NCT6687D 在当前内核上是只读监控：驱动没有 pwmN_enable。"
                     "Ubuntu 24.04 的 nct6683 尚未包含 MSI 风扇控制补丁；"
@@ -561,22 +573,22 @@ class HwmonBackend:
     def set_percent(self, channel: int, percent: int) -> None:
         path = self._ensure()
         pwm_path = path / f"pwm{channel}"
-        if not pwm_path.is_file():
+        enable_path = path / f"pwm{channel}_enable"
+        current = _read_int(enable_path)
+        if not pwm_path.is_file() or (self._is_nct668x and current not in (1, 2)):
             raise FanError(
                 t("风扇通道 {channel} 不支持手动调速", channel=channel)
             )
 
-        enable_path = path / f"pwm{channel}_enable"
-        if enable_path.is_file():
-            current = _read_int(enable_path)
-            if channel not in self._original_auto and current not in (None, 1):
-                self._original_auto[channel] = current
-            if current != 1:
-                self._write(enable_path, 1)
-
         duty = max(0, min(100, int(round(percent))))
         pwm = int(round(duty * PWM_FULL / 100))
         try:
+            if enable_path.is_file():
+                if current not in (None, 1):
+                    self._original_auto[channel] = current
+                self._touched.add(channel)
+                if current != 1:
+                    self._write(enable_path, 1)
             self._write(pwm_path, pwm)
         except FanError:
             # 写入失败时尽量把通道还给固件，避免卡在手动模式。
@@ -592,23 +604,24 @@ class HwmonBackend:
         path = self._ensure()
         enable_path = path / f"pwm{channel}_enable"
         if not enable_path.is_file():
+            if self._is_nct668x:
+                raise FanError(t("风扇通道 {channel} 不支持手动调速", channel=channel))
             return
-        auto = self._original_auto.get(channel, 5)
-        if auto == 1:
-            auto = 5
+        auto = self._original_auto.get(channel, 2 if self._is_nct668x else 5)
         self._write(enable_path, auto)
+        self._original_auto.pop(channel, None)
         self._last_duty.pop(channel, None)
         self._touched.discard(channel)
 
     def restore_all(self) -> None:
+        errors = []
         for channel in sorted(self._touched):
             try:
                 self.set_auto(channel)
-            except FanError:
-                # 退出时不能再弹窗，保留错误给下一次检测
-                continue
-        self._touched.clear()
-        self._last_duty.clear()
+            except FanError as exc:
+                errors.append(str(exc))
+        if errors:
+            raise FanError("; ".join(errors))
 
     @property
     def touched(self) -> tuple[int, ...]:
@@ -804,50 +817,54 @@ class FanService:
                 temps.insert(0, TempSensor(index=0, key="cpu", label="CPU 封装（coretemp）", value=float(value)))
         return tuple(temps)
 
+    def _apply_curves(self, snapshot: FanSnapshot) -> None:
+        active = {
+            fan.channel for fan in snapshot.controllable
+            if self.cfg.fan_curve_enabled.get(str(fan.channel), True)
+        }
+        for channel in set(self._backend.touched) - active:
+            self._backend.set_auto(channel)
+            self._last_duty.pop(channel, None)
+        for channel in sorted(active):
+            sensor = temp_by_key(snapshot, self.cfg.fan_sources.get(str(channel)))
+            if sensor is None:
+                sensor = default_temp(snapshot)
+            if sensor is None:
+                duty = 100
+            else:
+                duty = self.curve_for(channel, snapshot).duty(sensor.value)
+            if duty > 0:
+                duty = max(duty, int(self.cfg.fan_min_percent))
+            duty = max(0, min(100, duty))
+            previous = self._last_duty.get(channel)
+            if previous is None or abs(previous - duty) >= max(
+                1, int(self.cfg.fan_hysteresis)
+            ):
+                self._backend.set_percent(channel, duty)
+                self._last_duty[channel] = duty
+
     def _do_tick(self) -> None:
         snapshot = self._backend.snapshot()
         temps = self._with_cpu_temp(snapshot)
         snapshot = replace(snapshot, temps=temps)
-
+        error = snapshot.error or (self.state().error if self._write_blocked else "")
         duties: dict[int, int] = {}
-        error = snapshot.error
-        blocked = self._write_blocked
-
-        if self.cfg.fan_control_enabled and not blocked:
-            for fan in snapshot.controllable:
-                key = str(fan.channel)
-                if not self.cfg.fan_curve_enabled.get(key, True):
-                    continue
-                sensor = temp_by_key(snapshot, self.cfg.fan_sources.get(key))
-                if sensor is None:
-                    sensor = default_temp(snapshot)
-                if sensor is None:
-                    # 温度源消失时保持全速，避免停留在未知占空比。
-                    duty = 100
-                else:
-                    curve = self.curve_for(fan.channel, snapshot)
-                    duty = curve.duty(sensor.value)
-                if duty > 0:
-                    duty = max(duty, int(self.cfg.fan_min_percent))
-                duty = max(0, min(100, duty))
-                previous = self._last_duty.get(fan.channel)
-                if previous is None or abs(previous - duty) >= max(
-                    1, int(self.cfg.fan_hysteresis)
-                ):
-                    try:
-                        self._backend.set_percent(fan.channel, duty)
-                    except FanError as exc:
-                        error = str(exc)
-                        self._write_blocked = True
-                        blocked = True
-                        break
-                    self._last_duty[fan.channel] = duty
-                duties[fan.channel] = self._last_duty.get(fan.channel, duty)
-
-            # 写入后重新读取 pwm 百分比
-            if not blocked:
-                snapshot = self._backend.snapshot()
-                snapshot = replace(snapshot, temps=temps)
+        if self.cfg.fan_control_enabled and not self._write_blocked:
+            try:
+                self._apply_curves(snapshot)
+                duties.update(self._last_duty)
+            except FanError as exc:
+                error = str(exc)
+                self._write_blocked = True
+                self._last_duty.clear()
+        if self._write_blocked and self._backend.touched:
+            try:
+                self._backend.restore_all()
+            except FanError as exc:
+                if str(exc) not in error:
+                    error = f"{error}; {exc}"
+        if self.cfg.fan_control_enabled or self._write_blocked:
+            snapshot = replace(self._backend.snapshot(), temps=temps)
 
         # 把当前实际占空比补进 duties，方便界面展示
         for fan in snapshot.fans:
@@ -862,7 +879,7 @@ class FanService:
             temps=snapshot.temps,
             duties=tuple(sorted(duties.items())),
             enabled=bool(
-                self.cfg.fan_control_enabled and not blocked and snapshot.controllable
+                self.cfg.fan_control_enabled and not self._write_blocked and snapshot.controllable
             ),
             available=snapshot.available,
             writable=bool(snapshot.controllable),
@@ -1005,9 +1022,6 @@ class FanService:
         def task() -> None:
             self.cfg.fan_curve_enabled[str(channel)] = bool(enabled)
             self.cfg.save()
-            if not enabled:
-                self._backend.set_auto(channel)
-                self._last_duty.pop(channel, None)
             self._do_tick()
 
         self.submit(task)
@@ -1042,6 +1056,7 @@ class FanService:
             self.cfg.fan_curve_enabled = dict(target.get("enabled") or {})
             self.cfg.fan_preset = str(target.get("preset") or "balanced")
             self.cfg.save()
+            self._backend.restore_all()
             self._last_duty.clear()
             self._do_tick()
 

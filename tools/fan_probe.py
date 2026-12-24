@@ -38,10 +38,12 @@ def show(backend: HwmonBackend) -> None:
         state = "可手动" if fan.writable else "只读"
         mode = {0: "全速", 1: "手动", None: "未知"}.get(fan.enable, "自动")
         pwm = f"{fan.pwm:3d}/255" if fan.pwm is not None else "  -  "
+        percent = f"{fan.percent}%" if fan.percent is not None else "-"
+        source = "pwm" if fan.pwm is not None else "fan"
         print(
-            f"  pwm{fan.channel:<2d} {fan.label:<18s} "
+            f"  {source}{fan.channel:<2d} {fan.label:<18s} "
             f"{fan.rpm if fan.rpm is not None else 0:5d} RPM  "
-            f"{fan.percent if fan.percent is not None else 0:3d}%  "
+            f"{percent:>4s}  "
             f"{pwm}  模式={mode}  {state}"
         )
 

@@ -55,6 +55,12 @@ fi
 getent group msi-panel >/dev/null || sudo groupadd --system msi-panel
 sudo usermod -aG msi-panel "$(id -un)"
 sudo install -m 0644 packaging/62-msi-vision.rules "$rule"
+if [[ $(modinfo -F parmtype "$module") == *vision_fan_mask:uint* ]]; then
+    getent group msi-fan >/dev/null || sudo groupadd --system msi-fan
+    sudo usermod -aG msi-fan "$(id -un)"
+    sudo install -D -m 0755 packaging/msi-fan-permissions /usr/local/lib/msi-control/fan-permissions
+    sudo install -m 0644 packaging/61-msi-fan.rules /etc/udev/rules.d/61-msi-fan.rules
+fi
 sudo install -D -m 0644 "$module" "$dest"
 sudo depmod -a "$release"
 if [[ $(realpath "$(modinfo -n nct6683)") != "$(realpath "$dest")" ]]; then

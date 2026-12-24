@@ -9,9 +9,13 @@
 #include <sys/types.h>
 
 typedef unsigned char u8;
+typedef unsigned short u16;
 enum { nct6687, DMI_BOARD_NAME, DMI_PRODUCT_NAME };
 enum { EC_PAGE_REG, EC_INDEX_REG, EC_DATA_REG };
-struct nct6683_data { int kind, addr, customer_id, update_lock; };
+struct nct6683_data {
+    int kind, addr, customer_id, update_lock;
+    u16 have_fan, have_pwm, have_fan_ctrl, have_curve;
+};
 struct device { struct nct6683_data *data; };
 struct attribute { int unused; };
 struct device_attribute { struct attribute attr; };
@@ -51,13 +55,57 @@ static void msleep(int delay)
     if (wrong_readback)
         regs[2]++;
 }
+
+#define MSI_VISION_FANS 1
+#define BIT(index) (1U << (index))
+#define GENMASK(high, low) (BIT((high) + 1) - BIT(low))
+#define NCT6683_NUM_REG_FAN 16
+#define NCT6687DR_CURVE_POINTS 7
+#define NCT6687DR_FAN_CTRL_MASK (BIT(0) | BIT(1) | GENMASK(15, 10))
+struct nct6687dr_curve { u8 temp[7], pwm[7]; };
+static unsigned int curve_reads;
+static bool nct6687dr_curve_read(struct nct6683_data *data, int channel,
+                                struct nct6687dr_curve *curve)
+{
+    curve_reads |= BIT(channel);
+    curve->temp[6] = channel == 14 ? 0 : 90;
+    curve->pwm[6] = channel == 12 ? 0 : 255;
+    curve->temp[0] = channel == 11 ? 100 : 30;
+    return channel != 10;
+}
+static bool nct6687dr_curve_valid(const struct nct6687dr_curve *curve)
+{
+    return curve->temp[0] <= curve->temp[6];
+}
 #include "../kernel/vision.h"
+
+static void test_fan_channels(void)
+{
+    struct nct6683_data data = {
+        .kind = nct6687, .addr = 0xa24, .customer_id = 0x29f,
+        .have_fan = 0xffff, .have_pwm = 0x0f,
+    };
+    vision_setup_fans(&data);
+    assert(!curve_reads && !data.have_fan_ctrl);
+    data.customer_id = 0x29e;
+    data.addr = 0xa20;
+    vision_setup_fans(&data);
+    assert(!curve_reads && !data.have_fan_ctrl);
+    data.addr = 0xa24;
+    vision_setup_fans(&data);
+    assert(curve_reads == (BIT(0) | GENMASK(15, 10)));
+    assert(vision_fan_mask == (BIT(0) | BIT(13) | BIT(15)));
+    assert(data.have_fan_ctrl == vision_fan_mask);
+    assert(data.have_curve == vision_fan_mask);
+    assert(data.have_pwm == (0x0f | BIT(13) | BIT(15)) && !writes);
+}
 
 int main(void)
 {
     struct nct6683_data data = {nct6687, 0xa24, 0x20d, 0};
     struct device dev = {&data};
     char buf[8];
+    test_fan_channels();
     assert(vision_probe(&data) && vision_customer_id == 0x20d);
     data.customer_id = 0x805;
     assert(!vision_probe(&data) && vision_customer_id == 0x805);

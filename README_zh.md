@@ -86,6 +86,7 @@ msi-control                 # 打开 MSI Center 风格控制台
 msi-control --simulate      # 无硬件时预览灯光/风扇界面（虚拟 5 路风扇）
 msi-control --page fan      # 直接打开「酷冷指南」
 msi-control --kiosk         # 只全屏显示副屏仪表盘（适合开机自启）
+msi-control --tray          # 只驻留状态栏，点击图标再打开主界面（默认自启方式）
 ```
 
 `install.sh` 会完成：
@@ -95,7 +96,13 @@ msi-control --kiosk         # 只全屏显示副屏仪表盘（适合开机自�
 3. 安装 `1462:921b` 的 udev 规则；
 4. 尝试加载 `nct6775` / `nct6683` 模块，创建 `msi-fan` 组，
    安装风扇权限脚本和 udev 规则（权限只解决文件权限，不改变驱动是否支持写 PWM）；
-5. 生成 `msi-control` 命令和桌面入口。
+5. 生成 `msi-control` 命令和桌面入口；
+6. 设置开机自启：登录后以 `--tray` 模式驻留状态栏，点击状态栏图标打开主界面
+   （`--no-autostart` 跳过；`--autostart` 改为开机全屏显示副屏仪表盘，
+   此时状态栏图标仍可打开主界面）。
+
+有托盘时左键点击状态栏图标可打开主界面，关闭主窗口会隐藏到状态栏而不是退出程序；
+右键点击状态栏图标可选择「退出 MSI Control」。
 
 风扇权限需要重新登录（让 `msi-fan` 组生效），或者重新运行一次 `./install.sh`：
 安装脚本会用 `setfacl` 给当前用户临时授权。
@@ -110,6 +117,7 @@ msi-control --kiosk         # 只全屏显示副屏仪表盘（适合开机自�
 | --- | --- |
 | `--simulate` | 使用内置虚拟灯控设备（MSI 主板 + 内存） |
 | `--kiosk` | 只启动副屏全屏仪表盘 |
+| `--tray` | 启动时只驻留状态栏，不打开主窗口（安装脚本默认自启方式） |
 | `--dashboard` | 启动主窗口并立即打开副屏 |
 | `--windowed` | 仪表盘用窗口显示（调试，不占满全屏） |
 | `--page PAGE` | 启动页：`overview` / `hub` / `lighting` / `fan` / `display` / `settings` |
@@ -225,8 +233,36 @@ ls -l /sys/class/hwmon/hwmon*/pwm*
 # 没有 pwm1_enable / pwm11_enable
 ```
 
-如果能看到 `pwmN_enable` 且 `pwmN` 是 `-rw-rw-r--`（或当前用户可写），
-说明内核已经包含 MSI 风扇控制补丁，程序的完整功能才可用。
+对 NCT6687，只有 `pwmN` 与 `pwmN_enable` 都可写且模式为 1 或 2 的通道才可调速。
+
+### MS-B921 风扇与背光扩展（实验）
+
+针对实测 EC 客户 ID 为 `0x029E` 的 MS-B921，Ubuntu 24.04 HWE `7.0.0` 可选用
+`--fans` 代替 `--fetch`。它下载并校验固定提交的上游 `nct6683`，保留前屏背光，
+使用上游的手动调速和恢复接口。**上游未列出 `0x029E`，本机调速尚未实测。**
+不需要 `force=1`。安装前切回 BIOS 模式并退出控制台，确保没有其他风扇控制程序运行。
+
+```bash
+python3 tools/build_vision.py --fans
+bash tools/install_vision.sh --sign-mok --prepared
+```
+
+上述命令适用于已注册 Ubuntu MOK 的系统，其他签名方式见[背光安装说明](#ms-b921-前屏背光)。
+重启后先以普通用户只读检查：
+
+```bash
+python3 tools/fan_probe.py
+python3 -m msi_control.panel status
+cat /sys/module/nct6683/parameters/vision_fan_mask
+```
+
+扩展仅对机型、芯片和端口匹配的设备检查 CPU 与机箱风扇。通道必须存在并通过七点 PWM 曲线检查。
+掩码第 0 位对应 `pwm1`，以此类推；`0` 表示没有通道通过检查，请继续使用 BIOS 控制。
+水泵 `pwm2` 和固件曲线保持只读。权限脚本只向 `msi-fan` 组授权驱动本来可写的 PWM 和模式节点。
+未显示「可手动」前不要尝试写入。首次调试时先保持 BIOS 模式，只选一路已确认的风扇，
+观察 RPM 和温度，再切回 BIOS 确认恢复。读数异常时停止调试并重启。
+
+恢复仅背光版：运行 `bash tools/install_vision.sh --sign-mok --fetch` 并重启。
 
 ### 可选方案
 
@@ -243,8 +279,7 @@ ls -l /sys/class/hwmon/hwmon*/pwm*
      （Hamza Mahfooz，2026-10）
    - `hwmon: (nct6683) Report the fan curves of MSI boards with NCT6687D-R`
      （Tomasz Bojanowski，2026-11）
-   - 这些补丁进入 mainline 后，使用包含它们的新内核（或自建 out-of-tree
-     `nct6683` 模块）即可写 PWM。注意 Secure Boot 模块签名、NVIDIA 驱动
+   - 还需确认驱动支持当前主板的 EC 客户 ID。注意 Secure Boot 模块签名、NVIDIA 驱动
      与 Ubuntu 24.04 用户态的兼容性，不建议直接替换成随意的 7.x 内核。
 
 ### 原理（驱动支持写 PWM 时）

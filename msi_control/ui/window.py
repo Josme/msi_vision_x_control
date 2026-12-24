@@ -366,6 +366,15 @@ class ControlWindow(Gtk.ApplicationWindow):
 
     # ------------------------------------------------------------ 关闭
     def _on_close_request(self, *_args) -> bool:
+        app = self.get_application()
+        hide = getattr(app, "should_hide_on_close", None)
+        if not self._skip_shutdown_cleanup and callable(hide) and hide():
+            # 有状态栏托盘时关闭主窗口只隐藏，托盘菜单里再退出。
+            # 交给 Gtk.Window 原生 hide-on-close，避免 Wayland 上手动
+            # set_visible(False) 后再 present 触发协议错误。
+            self.set_hide_on_close(True)
+            return False
+        self.set_hide_on_close(False)
         if self._poll_id:
             GLib.source_remove(self._poll_id)
             self._poll_id = 0

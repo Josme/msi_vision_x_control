@@ -22,6 +22,7 @@ from ..panel import PanelBacklight  # noqa: E402
 from ..stats import StatsCollector  # noqa: E402
 from .dashboard import DashboardWindow  # noqa: E402
 from .style import APP_CSS, DASHBOARD_CSS, load_css  # noqa: E402
+from .tray import TrayIcon  # noqa: E402
 from .window import ControlWindow  # noqa: E402
 
 log = logging.getLogger(__name__)
@@ -36,6 +37,7 @@ class MsiControlApp(Gtk.Application):
         dashboard: bool = False,
         windowed: bool = False,
         page: str = "overview",
+        tray: bool = False,
     ):
         super().__init__(
             application_id=APP_ID,
@@ -47,6 +49,13 @@ class MsiControlApp(Gtk.Application):
         self.windowed = windowed
         self.open_dashboard_on_start = dashboard
         self.page = page
+        self.start_in_tray = tray
+        self.tray: TrayIcon | None = None
+        self._first_activation = True
+        self._auto_dashboard_requested = False
+        self._quitting = False
+        self._tray_fallback_id = 0
+        self._tray_held = False
 
         self.collector = StatsCollector(interval=max(0.5, cfg.dashboard_interval))
         self.service = LightingService(cfg)
@@ -70,14 +79,46 @@ class MsiControlApp(Gtk.Application):
         self.service.start()
         self.fans.start()
         self.backlight.start()
+        if not self._screenshot_path:
+            self._start_tray()
 
     def do_activate(self) -> None:
+        first = self._first_activation
+        self._first_activation = False
+
         if self.kiosk:
-            self._open_dashboard(None)
-            if self._screenshot_path:
-                GLib.timeout_add(1500, self._take_screenshot)
+            if first:
+                self._open_dashboard(None)
+                if self._screenshot_path:
+                    GLib.timeout_add(1500, self._take_screenshot)
+                return
+            self.activate_main_window()
             return
 
+        if (
+            first
+            and self.start_in_tray
+            and not self._screenshot_path
+            and self.tray is not None
+        ):
+            # 开机自启：只驻留状态栏；等待托盘服务（登录时 GNOME Shell
+            # 扩展可能稍晚就绪），长时间不可用再兜底打开主窗口
+            self._tray_fallback_id = GLib.timeout_add(8000, self._tray_fallback)
+            return
+
+        self.activate_main_window()
+        if self._screenshot_path:
+            GLib.timeout_add(2500, self._take_screenshot)
+
+    def activate_main_window(self) -> None:
+        """显示主窗口；没有主窗口时创建（供托盘与二次启动调用）。"""
+        if self._tray_fallback_id:
+            GLib.source_remove(self._tray_fallback_id)
+            self._tray_fallback_id = 0
+        if self.tray is not None and not self.tray.registered and self._tray_held:
+            # 没有托盘服务时不能靠 hold 保活，否则关掉窗口会留下不可见进程
+            self._tray_held = False
+            self.release()
         if self.window is None:
             self.window = ControlWindow(
                 self,
@@ -89,15 +130,81 @@ class MsiControlApp(Gtk.Application):
                 initial_page=self.page,
             )
             self.window.present()
-            if self.open_dashboard_on_start:
+            if (
+                self.open_dashboard_on_start
+                and not self.kiosk
+                and not self._auto_dashboard_requested
+            ):
+                self._auto_dashboard_requested = True
                 GLib.timeout_add(400, self._auto_open_dashboard)
         else:
             self.window.present()
 
-        if self._screenshot_path:
-            GLib.timeout_add(2500, self._take_screenshot)
+    def should_hide_on_close(self) -> bool:
+        """关闭主窗口时隐藏到状态栏，而不是退出程序。"""
+        return (
+            self.tray is not None
+            and self.tray.registered
+            and not self._quitting
+        )
+
+    def request_quit(self) -> None:
+        """从状态栏菜单退出程序（执行主窗口清理并恢复风扇等状态）。"""
+        if self._quitting:
+            return
+        self._quitting = True
+        if self._tray_fallback_id:
+            GLib.source_remove(self._tray_fallback_id)
+            self._tray_fallback_id = 0
+        if self.dashboard_window is not None:
+            self.dashboard_window.close()
+        if self.window is not None:
+            self.window.close()
+        self.quit()
+
+    def _start_tray(self) -> None:
+        try:
+            self.tray = TrayIcon(
+                on_open=self.activate_main_window,
+                on_quit=self.request_quit,
+                on_registered=self._on_tray_registered,
+                on_unregistered=self._on_tray_unregistered,
+            )
+        except Exception as exc:
+            log.warning("%s", t("无法创建状态栏图标：{error}", error=exc))
+            self.tray = None
+            return
+        if self.start_in_tray:
+            # 托盘注册是异步的；先临时保活，等注册完成或兜底打开主窗口
+            self.hold()
+            self._tray_held = True
+
+    def _on_tray_registered(self) -> None:
+        if self._quitting or self.tray is None:
+            return
+        if not self._tray_held:
+            self.hold()
+            self._tray_held = True
+
+    def _on_tray_unregistered(self) -> None:
+        if self._tray_held:
+            self._tray_held = False
+            self.release()
+        # 托盘服务消失时把隐藏的主窗口重新显示出来，避免无入口不可见
+        if self.window is not None and not self.window.get_visible():
+            self.window.present()
+
+    def _tray_fallback(self) -> bool:
+        self._tray_fallback_id = 0
+        if not (self.tray is not None and self.tray.registered):
+            log.warning("%s", t("未找到状态栏托盘服务，已打开主窗口"))
+            self.activate_main_window()
+        return False
 
     def do_shutdown(self) -> None:
+        if self.tray is not None:
+            self.tray.close()
+            self.tray = None
         self.fans.shutdown()
         self.service.shutdown()
         self.backlight.shutdown()
@@ -137,7 +244,8 @@ class MsiControlApp(Gtk.Application):
 
     def _dashboard_closed(self) -> None:
         self.dashboard_window = None
-        if self.kiosk and self.window is None:
+        tray_active = self.tray is not None and self.tray.registered
+        if self.kiosk and self.window is None and not tray_active:
             self.quit()
 
     def rebuild_window(self, page: str = "settings") -> bool:
@@ -163,6 +271,8 @@ class MsiControlApp(Gtk.Application):
         old.close()
         if had_dashboard:
             new_window.open_dashboard()
+        if self.tray is not None:
+            self.tray.refresh()
         return False
 
     # ------------------------------------------------------------ 自检/截图
@@ -225,6 +335,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "--kiosk", action="store_true", help=t("仅全屏显示副屏仪表盘（适合开机自启）")
     )
     parser.add_argument(
+        "--tray",
+        action="store_true",
+        help=t("启动时只驻留状态栏，不打开主窗口（适合开机自启）"),
+    )
+    parser.add_argument(
         "--dashboard", action="store_true", help=t("启动后立即打开副屏仪表盘")
     )
     parser.add_argument(
@@ -265,6 +380,7 @@ def main(argv: list[str] | None = None) -> int:
         dashboard=args.dashboard or cfg.auto_start_dashboard,
         windowed=args.windowed,
         page=args.page,
+        tray=args.tray,
     )
     if args.screenshot:
         app._screenshot_path = args.screenshot
