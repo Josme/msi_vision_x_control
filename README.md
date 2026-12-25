@@ -288,8 +288,8 @@ the current mode to be 1 or 2 for each channel.
 
 On Ubuntu 24.04 HWE `7.0.0`, `--fans` downloads a pinned, checksum-verified
 upstream `nct6683` with manual fan control and automatic mode restoration.
-It retains the display extension. **Upstream does not list this board's `0x029E`
-firmware. Physical fan control is unverified.** Do not use `force=1` for this.
+It retains the display extension. Support for this board's `0x029E` firmware
+remains experimental. Do not use `force=1` for this.
 Select BIOS mode and exit any fan control apps before installing.
 
 ```bash
@@ -321,9 +321,20 @@ in BIOS mode if the mask is zero. `probe` records the decision at driver load;
 `mode` (unknown format), `wide` (duty above 255), `rpm-range` (speed out of
 range), `engine` (not ready) and `invalid` (temperature or monotonicity error).
 
-Optional hardware test: close the console and other fan controllers and leave the
-system idle. Only if chassis fan 14 is spinning, automatic and writable with
-`probe=ok` and `now=ok`, run `python3 tools/fan_probe.py --test 14`. This raises
+**Hardware result:** Raising chassis fan 14 from 21% to 36% duty increased its
+speed from 627 to 972 RPM in three seconds. The test confirmed a return to BIOS
+automatic mode. The user also confirmed speed control on CPU fan 1 and chassis
+fans 15 and 16.
+
+MSI Center Mode controls all writable channels
+with enabled curves. To control only fan 14, select BIOS Mode, disable the curves
+for channels 1, 15 and 16, then enable MSI Center Mode.
+
+Optional retest: select BIOS Mode, close the console and other fan controllers,
+and leave the system idle. Only if the selected fan is spinning, automatic and
+writable with `probe=ok` and `now=ok`, run `python3 tools/fan_probe.py --test 14`.
+Substitute `15` or `16` to test the other channels. Confirm automatic mode has
+been restored before testing the next fan. This raises
 one selected fan (14, 15 or 16) by 15 percentage points for three seconds, checks
 duty and RPM, then attempts to restore and verify automatic mode. Do not enable
 global control if readings are unexpected. Reboot if recovery is not confirmed.

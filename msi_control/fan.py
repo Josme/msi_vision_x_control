@@ -904,9 +904,13 @@ class FanService:
         if self._write_blocked:
             return t("风扇写权限不足，已暂停手动控制")
         if self.cfg.fan_control_enabled:
+            controlled = sum(
+                fan.channel in self._last_duty and fan.enable in (None, 1)
+                for fan in snapshot.controllable
+            )
             return t(
                 "已接管 {count} 个风扇 · {chip} · 每 {interval:.1f}s 更新",
-                count=len(snapshot.controllable),
+                count=controlled,
                 chip=snapshot.chip,
                 interval=self._interval,
             )

@@ -176,39 +176,47 @@ def test_ms_b921_probe_reports_rejected_channels(tmp_path, capsys):
     assert (device / "pwm1").read_text() == "128"
 
 
+@pytest.mark.parametrize("channel", [14, 15, 16])
 @pytest.mark.parametrize("outcome", ["ok", "interrupt", "noise", "wrong-duty"])
-def test_ms_b921_case_fan_check(tmp_path, monkeypatch, outcome):
+def test_ms_b921_case_fan_check(tmp_path, monkeypatch, channel, outcome):
     from tools import fan_probe
 
     device = make_hwmon(tmp_path, "nct6687", enabled=2)
     params = device / "device/driver/module/parameters"
     _write(params / "vision_customer_id", "670")
     _write(params / "vision_fan_mask", str(0xe001))
-    _write(device / "msi_vision_fan_diag", "fan14 probe=ok mode=0xc0 now=ok\n")
-    _write(device / "fan14_input", "589")
-    _write(device / "pwm14", "51")
-    _write(device / "pwm14_enable", "2")
+    report = f"fan{channel} probe=ok mode=0xc0 now=ok\n"
+    _write(device / "msi_vision_fan_diag", report)
+    for number in (14, 15, 16):
+        _write(device / f"fan{number}_input", "589")
+        _write(device / f"pwm{number}", "51")
+        _write(device / f"pwm{number}_enable", "2")
     backend = HwmonBackend(tmp_path)
 
     def sample(_seconds):
-        assert (device / "pwm14_enable").read_text().strip() == "1"
-        assert (device / "pwm14").read_text().strip() == "89"
+        assert backend.touched == (channel,)
+        assert (device / f"pwm{channel}_enable").read_text().strip() == "1"
+        assert (device / f"pwm{channel}").read_text().strip() == "89"
         if outcome == "interrupt":
             raise KeyboardInterrupt
         if outcome == "wrong-duty":
-            _write(device / "pwm14", "51")
-        _write(device / "fan14_input", "615" if outcome == "noise" else "830")
+            _write(device / f"pwm{channel}", "51")
+        rpm = "615" if outcome == "noise" else "830"
+        _write(device / f"fan{channel}_input", rpm)
 
     monkeypatch.setattr(fan_probe.time, "sleep", sample)
     if outcome == "interrupt":
         with pytest.raises(KeyboardInterrupt):
-            fan_probe.check_case_fan(backend, 14)
+            fan_probe.check_case_fan(backend, channel)
     elif outcome != "ok":
         with pytest.raises(FanError, match="明显提速|占空比未达到"):
-            fan_probe.check_case_fan(backend, 14)
+            fan_probe.check_case_fan(backend, channel)
     else:
-        fan_probe.check_case_fan(backend, 14)
-    assert (device / "pwm14_enable").read_text().strip() == "2"
+        fan_probe.check_case_fan(backend, channel)
+    for number in (14, 15, 16):
+        assert (device / f"pwm{number}_enable").read_text().strip() == "2"
+        if number != channel:
+            assert (device / f"pwm{number}").read_text() == "51"
     assert not backend.touched
     assert (device / "pwm1").read_text() == "128"
     assert (device / "pwm2").read_text() == "255"
@@ -247,6 +255,30 @@ def test_ms_b921_case_fan_check_rejects_unsafe_targets(tmp_path):
     assert (device / "pwm14_enable").read_text() == "1"
     assert (device / "pwm14").read_text() == "51"
     assert not backend.touched
+
+
+def test_ms_b921_counts_only_controlled_fans(tmp_path):
+    device = make_hwmon(tmp_path, "nct6687", enabled=2)
+    (device / "pwm2_enable").unlink()
+    for channel in (14, 15, 16):
+        _write(device / f"fan{channel}_input", "627")
+        _write(device / f"pwm{channel}", "53")
+        _write(device / f"pwm{channel}_enable", "2")
+    cfg = Config(
+        fan_control_enabled=True,
+        fan_curve_enabled={"1": False, "15": False, "16": False},
+    )
+    backend = HwmonBackend(tmp_path)
+    service = FanService(cfg, backend=backend)
+    service._do_tick()
+    assert len(service.state().controllable) == 4
+    assert backend.touched == (14,)
+    assert "已接管 1 个风扇" in service.state().status
+    cfg.fan_curve_enabled["14"] = False
+    service._do_tick()
+    assert not backend.touched
+    assert (device / "pwm14_enable").read_text().strip() == "2"
+    assert "已接管 0 个风扇" in service.state().status
 
 
 def test_nct6687_requires_mode_for_each_pwm(tmp_path):
