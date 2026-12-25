@@ -35,6 +35,20 @@ def fetch_source(version: str, *, fans: bool = False) -> str:
 
 def backport_fans(source: str) -> str:
     edits = {
+        "if (data->have_fan_ctrl & BIT(index)) {": (
+            "if (vision_pump_channel(data, index))\n\t\treturn -EPERM;\n\n"
+            "\tif (data->have_fan_ctrl & BIT(index)) {"
+        ),
+        "manual = val == 1;": (
+            "manual = val == 1;\n"
+            "\tif (vision_pump_channel(data, index)) {\n"
+            "\t\terr = vision_pump_set_mode(data, manual);\n"
+            "\t\treturn err ? err : count;\n\t}"
+        ),
+        "if (data->have_fan_ctrl & BIT(pwm))": (
+            "if (vision_pump_channel(data, pwm) && !nr)\n\t\treturn 0444;\n\n"
+            "\tif (data->have_fan_ctrl & BIT(pwm))"
+        ),
         "nct6687dr_setup_src(data);": (
             "nct6687dr_setup_src(data);\n\tvision_setup_fans(data);"
         ),
@@ -56,11 +70,14 @@ def backport_fans(source: str) -> str:
 def extend(source: str) -> str:
     # Refuse unknown layouts rather than risking an unterminated group list.
     probe = "static int nct6683_probe(struct platform_device *pdev)"
+    include_at = (
+        "static int nct6683_set_pwm(" if "vision_pump_set_mode(" in source else probe
+    )
     customer = "data->customer_id = nct6683_read16(data, NCT6683_REG_CUSTOMER_ID);"
     other = "data->groups[groups++] = &nct6683_group_other;"
     edits = {
         "const struct attribute_group *groups[6];": "const struct attribute_group *groups[7];",
-        probe: '#include "vision.h"\n\n' + probe,
+        include_at: '#include "vision.h"\n\n' + include_at,
         customer: customer + "\n\tbool vision_supported = vision_probe(data);",
         "if (!force)": "if (!force && !vision_supported)",
         other: other + "\n\tif (vision_supported)\n\t\tdata->groups[groups++] = &vision_group;",
@@ -96,8 +113,13 @@ def main():
     inputs.add_argument("--source", type=Path, help="对应内核的源码目录、源码压缩包或 nct6683.c")
     inputs.add_argument("--fetch", action="store_true", help="下载并校验 Linux v7.0 的 nct6683.c")
     inputs.add_argument("--fans", action="store_true", help="下载并校验支持风扇控制的上游驱动，适配 7.0.0")
+    parser.add_argument(
+        "--pump", action="store_true", help="配合 --fans 启用 MS-B921 水泵满速接管接口"
+    )
     parser.add_argument("--output", type=Path, default=ROOT / "build" / release)
     args = parser.parse_args()
+    if args.pump and not args.fans:
+        parser.error("--pump 需要同时指定 --fans")
     if not (args.headers / "Makefile").exists():
         parser.error("缺少内核头文件，请安装 linux-headers-$(uname -r)")
     if (args.headers / ".config").is_file():
@@ -130,6 +152,8 @@ def main():
     kbuild = "obj-m += nct6683.o\n"
     if args.fans:
         kbuild += "ccflags-y += -DMSI_VISION_FANS=1\n"
+    if args.pump:
+        kbuild += "ccflags-y += -DMSI_VISION_PUMP=1\n"
     (out / "Kbuild").write_text(kbuild)
     subprocess.run(["make", "-C", str(args.headers), f"M={out}", "modules"], check=True)
     print(out / "nct6683.ko")

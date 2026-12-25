@@ -176,6 +176,117 @@ def test_ms_b921_probe_reports_rejected_channels(tmp_path, capsys):
     assert (device / "pwm1").read_text() == "128"
 
 
+@pytest.fixture
+def vision_pump(tmp_path):
+    device = make_hwmon(tmp_path, "nct6687", enabled=2)
+    params = device / "device/driver/module/parameters"
+    _write(params / "vision_customer_id", "670")
+    _write(params / "vision_fan_mask", str(0xe003))
+    _write(params / "vision_pump", "Y")
+    return device, HwmonBackend(tmp_path)
+
+
+def test_ms_b921_pump_probe_read_only(vision_pump, capsys):
+    from tools.fan_probe import show
+
+    device, backend = vision_pump
+    show(backend)
+    output = capsys.readouterr().out
+    assert "vision_pump=Y" in output and "可切换满速/自动" in output
+    assert "vision_fan_mask=0xe003" in output
+    assert not backend.pump_owned
+    assert (device / "pwm2_enable").read_text() == "2"
+
+
+@pytest.mark.parametrize("outcome", ["ok", "interrupt", "lost-rpm", "low-duty"])
+def test_ms_b921_pump_check(vision_pump, monkeypatch, outcome):
+    from tools import fan_probe
+
+    device, backend = vision_pump
+
+    def sample(seconds):
+        assert seconds == 3 and backend.pump_owned
+        assert (device / "pwm2_enable").read_text().strip() == "1"
+        assert (device / "pwm2").read_text() == "255"
+        if outcome == "interrupt":
+            raise KeyboardInterrupt
+        if outcome == "lost-rpm":
+            _write(device / "fan2_input", "0")
+        if outcome == "low-duty":
+            _write(device / "pwm2", "254")
+
+    monkeypatch.setattr(fan_probe.time, "sleep", sample)
+    if outcome == "ok":
+        fan_probe.check_pump(backend)
+    else:
+        with pytest.raises(KeyboardInterrupt if outcome == "interrupt" else FanError):
+            fan_probe.check_pump(backend)
+    assert not backend.pump_owned
+    assert (device / "pwm2_enable").read_text().strip() == "2"
+    assert (device / "pwm1_enable").read_text() == "2"
+
+
+@pytest.mark.parametrize("node,value", [
+    ("fan2_input", "0"), ("fan2_input", "2499"), ("fan2_input", "4001"),
+    ("pwm2", "254"), ("pwm2_enable", "1"),
+    ("device/driver/module/parameters/vision_fan_mask", str(0xe001)),
+    ("device/driver/module/parameters/vision_pump", "N"),
+])
+def test_ms_b921_pump_guards(vision_pump, node, value):
+    device, backend = vision_pump
+    _write(device / node, value)
+    before = (device / "pwm2_enable").read_text()
+    with pytest.raises(FanError):
+        backend.set_pump_full(True)
+    with pytest.raises(FanError):
+        backend.set_percent(2, 55)
+    assert not backend.pump_owned
+    assert (device / "pwm2_enable").read_text() == before
+
+
+def test_ms_b921_pump_independent_of_curves(vision_pump, monkeypatch):
+    device, backend = vision_pump
+    cfg = Config(fan_control_enabled=True, fan_restore_on_exit=False)
+    cfg.fan_curves["2"] = [[30, 0], [50, 10]]
+    service = FanService(cfg, backend=backend)
+    monkeypatch.setattr(service, "submit", lambda task: task())
+    monkeypatch.setattr(cfg, "save", lambda: None)
+    service._do_tick()
+    assert not service.state().fan_map[2].writable
+    assert service.state().fan_map[2].pump_mode_writable
+    assert (device / "pwm2_enable").read_text() == "2"
+    service.set_pump_full(True)
+    service.apply_preset("silent")
+    assert (device / "pwm2_enable").read_text().strip() == "1"
+    assert (device / "pwm2").read_text() == "255"
+    _write(device / "fan2_input", "0")
+    service._do_tick()
+    assert not backend.pump_owned and service.state().error
+    assert (device / "pwm2_enable").read_text().strip() == "2"
+    _write(device / "fan2_input", "3183")
+    service.set_pump_full(True)
+    assert backend.pump_owned
+    service.shutdown()
+    assert (device / "pwm2_enable").read_text().strip() == "2"
+
+
+def test_ms_b921_pump_restore_failure_keeps_backend(vision_pump, monkeypatch):
+    device, backend = vision_pump
+    service = FanService(Config(), backend=backend)
+    monkeypatch.setattr(service, "submit", lambda task: task())
+    monkeypatch.setattr(service.cfg, "save", lambda: None)
+    service.set_pump_full(True)
+    assert backend.pump_owned
+    (device / "pwm2_enable").unlink()
+    service.set_simulate(True)
+    assert service.state().error and not service.cfg.simulate
+    assert backend.pump_owned
+    _write(device / "pwm2_enable", "1")
+    service._do_tick()
+    assert not backend.pump_owned
+    assert (device / "pwm2_enable").read_text().strip() == "2"
+
+
 @pytest.mark.parametrize("channel", [14, 15, 16])
 @pytest.mark.parametrize("outcome", ["ok", "interrupt", "noise", "wrong-duty"])
 def test_ms_b921_case_fan_check(tmp_path, monkeypatch, channel, outcome):
@@ -255,6 +366,92 @@ def test_ms_b921_case_fan_check_rejects_unsafe_targets(tmp_path):
     assert (device / "pwm14_enable").read_text() == "1"
     assert (device / "pwm14").read_text() == "51"
     assert not backend.touched
+
+
+@pytest.fixture
+def make_fan_page(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    gi = pytest.importorskip("gi")
+    if "4.0" not in gi.Repository.get_default().enumerate_versions("Gtk"):
+        pytest.skip("需要 GTK4")
+    from msi_control.ui.fan_page import FanPage
+
+    Gdk = pytest.importorskip("gi.repository.Gdk")
+    if Gdk.Display.get_default() is None:
+        pytest.skip("需要桌面会话")
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+
+    def create(service):
+        service._do_tick()
+        host = Mock(cfg=service.cfg, fans=service)
+        host.collector.latest.return_value = None
+        page = FanPage(host)
+        page.refresh()
+        return page
+
+    return create
+
+
+def test_curve_switch_during_refresh(make_fan_page, monkeypatch):
+    cfg = Config(simulate=True, fan_curve_enabled={"1": False, "3": False})
+    service = FanService(cfg)
+    tasks = []
+    monkeypatch.setattr(service, "submit", tasks.append)
+    page = make_fan_page(service)
+    toggle = page._curve_switch
+    assert toggle.is_sensitive() and not toggle.get_active()
+    toggle.set_active(True)
+    page.refresh()
+    assert toggle.get_active()
+    page._select_fan(3)
+    assert not toggle.get_active()
+    page._select_fan(1)
+    assert toggle.get_active() and len(tasks) == 1
+    tasks.pop(0)()
+    page.refresh()
+    assert toggle.get_active() and Config.load().fan_curve_enabled["1"]
+    toggle.set_active(False)
+    page.refresh()
+    assert not toggle.get_active() and len(tasks) == 1
+    tasks.pop(0)()
+    page.refresh()
+    assert not toggle.get_active() and not tasks
+    assert not Config.load().fan_curve_enabled["1"]
+
+    toggle.set_active(True)
+    toggle.set_active(False)
+    page.refresh()
+    assert not toggle.get_active() and len(tasks) == 2
+    for _ in range(2):
+        tasks.pop(0)()
+        page.refresh()
+        assert not toggle.get_active()
+    assert not tasks and not Config.load().fan_curve_enabled["1"]
+
+
+def test_curve_apply_keeps_pump_mode(make_fan_page, vision_pump, monkeypatch):
+    device, backend = vision_pump
+    _write(device / "fan3_input", "0")
+    backend.set_pump_full(True)
+    service = FanService(Config(), backend=backend)
+    monkeypatch.setattr(service, "submit", lambda task: task())
+    page = make_fan_page(service)
+    for channel in (2, 3):
+        page._select_fan(channel)
+        assert not page._curve_switch.get_visible()
+        assert not page._apply_button.is_sensitive()
+        page._apply()
+        assert not service.cfg.fan_curves
+    page._select_fan(1)
+    assert page._curve_switch.get_visible()
+    assert page._curve_switch.is_sensitive()
+    assert page._apply_button.is_sensitive()
+    page._apply()
+    assert set(service.cfg.fan_curves) == {"1"}
+    assert backend.pump_owned
+    assert (device / "pwm2_enable").read_text().strip() == "1"
 
 
 def test_ms_b921_counts_only_controlled_fans(tmp_path):

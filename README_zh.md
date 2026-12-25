@@ -256,7 +256,7 @@ python3 -m msi_control.panel status
 cat /sys/module/nct6683/parameters/vision_fan_mask
 ```
 
-扩展只检查机型、芯片和端口匹配的 CPU 与机箱风扇。七点自动曲线支持 `0x40`（8 位占空比）
+默认风扇版只检查机型、芯片和端口匹配的 CPU 与机箱风扇。七点自动曲线支持 `0x40`（8 位占空比）
 和本机实测的 `0xc0`（按 16 位目标转速解析）。后者要求控制器已锁定且校验完成、无错误或配置事务，
 并保守地限定每个目标为 256 至 10000 RPM。两种曲线的温度和输出均不得递减。
 自动转速曲线不映射为 PWM 曲线。手动模式单独控制占空比，不改写固件曲线，水泵 `pwm2` 保持只读。
@@ -279,6 +279,35 @@ cat /sys/module/nct6683/parameters/vision_fan_mask
 该操作会写硬件。没有明显提速或读数异常时不要开启全局控制；未确认恢复时请重启。
 
 恢复仅背光版：运行 `bash tools/install_vision.sh --sign-mok --fetch` 并重启。
+
+#### 水泵满速接管（可选，实验）
+
+**本机实测**：`--test-pump` 将 2 号水泵从 BIOS 自动切到手动满速，3 秒后确认恢复自动模式。
+接管前为 3183 RPM，手动回读为 3174 RPM，两次占空比均为 255/255。
+七个曲线点中的 `5000` 是固件原始值，不是实时转速。尚未确认水泵允许的最低占空比，
+因此只支持 **BIOS 自动** 和 **手动满速 100%**，不提供降速、停泵或自定义水泵曲线。
+普通 `--fans` 构建默认不开启此功能。切回 BIOS 模式、退出控制台和其他调速程序后运行：
+
+```bash
+python3 tools/build_vision.py --fans --pump
+bash tools/install_vision.sh --sign-mok --prepared
+```
+
+重启后先运行 `python3 tools/fan_probe.py`。`vision_pump=Y` 只表示驱动允许探测。
+若原四路风扇也通过，掩码应为 `0xe003`。只有 2 号显示「自动」「可切换满速/自动」、
+`fan2 probe=ok`、`now=ok` 且为 255/255 时，才可在系统空闲时运行：
+
+```bash
+python3 tools/fan_probe.py --test-pump
+```
+
+这会写入 `pwm2_enable`，保持满速 3 秒，检查模式、占空比和转速，然后尝试交还 BIOS 并检查模式。
+正常情况下转速不需要上升。2500 至 4000 RPM 是根据本机读数设定的接管检查范围，不是产品额定范围。
+`pump-rpm`、`pump-duty` 或其他拒绝原因出现时不要强行写入，保留诊断输出。未确认恢复时请检查并重启。
+
+控制台「酷冷指南」的「水泵满速接管」独立于风扇预设，不保存为开机选项。关闭开关、正常退出或
+检测到异常时会尝试交还 BIOS。`pwm2` 始终只读，不能通过 `--set 2` 设置占空比。
+回退到四路风扇和背光版：运行 `bash tools/install_vision.sh --sign-mok --fans` 并重启。
 
 ### 可选方案
 

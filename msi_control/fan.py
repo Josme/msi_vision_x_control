@@ -235,6 +235,14 @@ class FanChannel:
     percent: int | None = None
     enable: int | None = None
     writable: bool = False
+    pump_mode_writable: bool = False
+
+    @property
+    def pump_full_speed(self) -> bool:
+        return (
+            self.pwm == PWM_FULL and self.rpm is not None
+            and 2500 <= self.rpm <= 4000
+        )
 
     @property
     def mode(self) -> str:
@@ -367,6 +375,7 @@ class HwmonBackend:
         self._original_auto: dict[int, int] = {}
         self._last_duty: dict[int, int] = {}
         self._touched: set[int] = set()
+        self._pump_owned = False
 
     # ------------------------------------------------------------ 发现
     @property
@@ -380,6 +389,17 @@ class HwmonBackend:
     @property
     def _is_nct668x(self) -> bool:
         return self._chip.lower().startswith(("nct6683", "nct6686", "nct6687"))
+
+    def _is_vision_pump(self, path: Path, channel: int) -> bool:
+        params = path / "device/driver/module/parameters"
+        return (
+            channel == 2 and self._chip == "nct6687"
+            and _read_int(params / "vision_customer_id") == 0x29E
+        )
+
+    @property
+    def pump_owned(self) -> bool:
+        return self._pump_owned
 
     def detect(self) -> FanSnapshot:
         self._path = None
@@ -497,6 +517,17 @@ class HwmonBackend:
                 writable = False
             if enable_path.is_file():
                 writable = writable and os.access(enable_path, os.W_OK)
+            pump_mode_writable = False
+            if self._is_vision_pump(path, channel):
+                writable = False
+                params = path / "device/driver/module/parameters"
+                mask = _read_int(params / "vision_fan_mask")
+                pump_mode_writable = (
+                    _read_text(params / "vision_pump") == "Y"
+                    and mask is not None and 0 < mask <= 0xFFFF
+                    and bool(mask & 2)
+                    and enable in (1, 2) and os.access(enable_path, os.W_OK)
+                )
             percent = None
             if pwm is not None:
                 percent = max(0, min(100, int(round(pwm * 100 / PWM_FULL))))
@@ -509,6 +540,7 @@ class HwmonBackend:
                     percent=percent,
                     enable=enable,
                     writable=writable,
+                    pump_mode_writable=pump_mode_writable,
                 )
             )
 
@@ -570,8 +602,34 @@ class HwmonBackend:
                 t("写入 {name} 失败：{error}", name=path.name, error=exc)
             ) from exc
 
+    def set_pump_full(self, manual: bool) -> None:
+        path = self._ensure()
+        pump = self.snapshot().fan_map.get(2)
+        if not pump or not pump.pump_mode_writable:
+            raise FanError(t("水泵模式不可写，请检查水泵版驱动和权限"))
+        if not manual:
+            if pump.enable != 2:
+                self._write(path / "pwm2_enable", 2)
+            if _read_int(path / "pwm2_enable") != 2:
+                raise FanError(t("未确认水泵恢复 BIOS 自动模式，请检查并重启"))
+            self._pump_owned = False
+            return
+        if pump.enable != 2 or not pump.pump_full_speed:
+            raise FanError(t("水泵须处于 BIOS 自动、100% 且转速为 2500 至 4000 RPM"))
+        self._pump_owned = True
+        try:
+            self._write(path / "pwm2_enable", 1)
+            actual = self.snapshot().fan_map.get(2)
+            if not actual or actual.enable != 1 or not actual.pump_full_speed:
+                raise FanError(t("水泵满速接管回读异常"))
+        except BaseException:
+            self.set_pump_full(False)
+            raise
+
     def set_percent(self, channel: int, percent: int) -> None:
         path = self._ensure()
+        if self._is_vision_pump(path, channel):
+            raise FanError(t("水泵仅支持满速接管或 BIOS 自动模式"))
         pwm_path = path / f"pwm{channel}"
         enable_path = path / f"pwm{channel}_enable"
         current = _read_int(enable_path)
@@ -602,6 +660,9 @@ class HwmonBackend:
 
     def set_auto(self, channel: int) -> None:
         path = self._ensure()
+        if self._is_vision_pump(path, channel):
+            self.set_pump_full(False)
+            return
         enable_path = path / f"pwm{channel}_enable"
         if not enable_path.is_file():
             if self._is_nct668x:
@@ -615,6 +676,11 @@ class HwmonBackend:
 
     def restore_all(self) -> None:
         errors = []
+        if self._pump_owned:
+            try:
+                self.set_pump_full(False)
+            except FanError as exc:
+                errors.append(str(exc))
         for channel in sorted(self._touched):
             try:
                 self.set_auto(channel)
@@ -740,6 +806,7 @@ class FanService:
         self._stop = threading.Event()
         self._last_duty: dict[int, int] = {}
         self._write_blocked = False
+        self._pump_error = ""
 
     # ------------------------------------------------------------ 生命周期
     def start(self) -> None:
@@ -758,11 +825,14 @@ class FanService:
         thread, self._thread = self._thread, None
         if thread is not None and thread.is_alive():
             thread.join(timeout=3.0)
-        if self.cfg.fan_restore_on_exit:
-            try:
+        try:
+            if self.cfg.fan_restore_on_exit:
                 self._backend.restore_all()
-            except Exception:
-                pass
+            elif (isinstance(self._backend, HwmonBackend)
+                and self._backend.pump_owned):
+                self._backend.set_pump_full(False)
+        except FanError as exc:
+            self._update(error=str(exc))
 
     # ------------------------------------------------------------ 状态
     def state(self) -> FanState:
@@ -845,6 +915,17 @@ class FanService:
 
     def _do_tick(self) -> None:
         snapshot = self._backend.snapshot()
+        if (isinstance(self._backend, HwmonBackend)
+            and self._backend.pump_owned):
+            pump = snapshot.fan_map.get(2)
+            if (not pump or pump.enable != 1 or not pump.pump_full_speed
+                or self._pump_error):
+                try:
+                    self._backend.set_pump_full(False)
+                    self._pump_error = t("水泵满速回读异常，已恢复 BIOS 自动模式")
+                except FanError as exc:
+                    self._pump_error = str(exc)
+                snapshot = self._backend.snapshot()
         temps = self._with_cpu_temp(snapshot)
         snapshot = replace(snapshot, temps=temps)
         error = snapshot.error or (self.state().error if self._write_blocked else "")
@@ -871,6 +952,7 @@ class FanService:
             if fan.percent is not None:
                 duties.setdefault(fan.channel, fan.percent)
 
+        error = error or self._pump_error
         status = self._status_text(snapshot, error)
         self._update(
             chip=snapshot.chip,
@@ -940,6 +1022,19 @@ class FanService:
         }
 
     # ------------------------------------------------------------ 用户操作
+    def set_pump_full(self, manual: bool) -> None:
+        def task() -> None:
+            if not isinstance(self._backend, HwmonBackend):
+                return
+            try:
+                self._backend.set_pump_full(manual)
+                self._pump_error = ""
+            except FanError as exc:
+                self._pump_error = str(exc)
+            self._do_tick()
+
+        self.submit(task)
+
     def refresh(self) -> None:
         self.submit(self._do_refresh)
 
@@ -948,12 +1043,19 @@ class FanService:
         enabled = bool(enabled)
 
         def task() -> None:
-            self.cfg.simulate = enabled
-            self.cfg.save()
             try:
                 self._backend.restore_all()
-            except Exception:
-                pass
+            except FanError as exc:
+                self._write_blocked = True
+                self._last_duty.clear()
+                if (isinstance(self._backend, HwmonBackend)
+                        and self._backend.pump_owned):
+                    self._pump_error = str(exc)
+                self._update(error=str(exc), enabled=False)
+                return
+            self.cfg.simulate = enabled
+            self.cfg.save()
+            self._pump_error = ""
             if enabled:
                 self._backend = SimulatedFanBackend()
             else:
@@ -965,6 +1067,10 @@ class FanService:
         self.submit(task)
 
     def _do_refresh(self) -> None:
+        if (isinstance(self._backend, HwmonBackend)
+                and self._backend.pump_owned):
+            self._backend.set_pump_full(False)
+        self._pump_error = ""
         self._backend.detect()
         self._write_blocked = False
         self._do_tick()
@@ -1022,13 +1128,19 @@ class FanService:
 
         self.submit(task)
 
-    def set_fan_curve_enabled(self, channel: int, enabled: bool) -> None:
+    def set_fan_curve_enabled(self, channel: int, enabled: bool) -> threading.Event:
+        applied = threading.Event()
+
         def task() -> None:
-            self.cfg.fan_curve_enabled[str(channel)] = bool(enabled)
-            self.cfg.save()
-            self._do_tick()
+            try:
+                self.cfg.fan_curve_enabled[str(channel)] = bool(enabled)
+                self.cfg.save()
+                self._do_tick()
+            finally:
+                applied.set()
 
         self.submit(task)
+        return applied
 
     def restore_auto(self) -> None:
         def task() -> None:

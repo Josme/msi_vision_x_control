@@ -307,7 +307,7 @@ python3 -m msi_control.panel status
 cat /sys/module/nct6683/parameters/vision_fan_mask
 ```
 
-Only present CPU and chassis channels on the matching board, chip and port are
+By default, only CPU and chassis channels on the matching board, chip and port are
 considered. The seven-point automatic curves must have nondecreasing temperatures
 and outputs. Mode `0x40` uses 8-bit duty. This unit's `0xc0` data is interpreted as
 16-bit RPM targets, restricted to 256 through 10000 with the engine locked,
@@ -341,6 +341,42 @@ global control if readings are unexpected. Reboot if recovery is not confirmed.
 
 To revert to backlight only, run `bash tools/install_vision.sh --sign-mok --fetch`
 and reboot.
+
+#### Optional full-speed pump control (experimental)
+
+**Hardware result:** `--test-pump` switched pump 2 from BIOS auto to manual full
+speed for three seconds and confirmed the return to auto. The pump reported
+3183 RPM before takeover and 3174 RPM in manual mode, both at 255/255 duty.
+The seven `5000` values are firmware curve data, not measured RPM. The minimum supported
+duty is unknown. Only BIOS automatic mode and manual 100% are supported. There
+is no pump speed reduction, stop command or pump curve. The default `--fans`
+build leaves this option off. Select BIOS mode and exit fan controllers first.
+
+```bash
+python3 tools/build_vision.py --fans --pump
+bash tools/install_vision.sh --sign-mok --prepared
+```
+
+Reboot and run `python3 tools/fan_probe.py` without arguments. `vision_pump=Y`
+only enables probing. Expect `0xe003` if the other four channels also pass.
+Only when channel 2 is automatic, mode-switchable, at 255/255, with `fan2 probe=ok`
+and `now=ok`, run the following on an idle system:
+
+```bash
+python3 tools/fan_probe.py --test-pump
+```
+
+This writes `pwm2_enable`, holds full speed for three seconds, checks mode,
+duty and RPM, then attempts to restore and verify BIOS auto mode. No RPM rise is
+expected. The 2500 to 4000 RPM check is specific to this installation, not a
+manufacturer rating. Stop on `pump-rpm`, `pump-duty` or other probe errors.
+Check the pump and reboot if recovery cannot be confirmed.
+
+Cooling Wizard's full-speed pump switch is separate from fan presets and is
+not saved across restarts. Turning it off, normal shutdown or a bad reading
+triggers an attempt to restore BIOS control. `pwm2` remains read-only, including
+for `--set 2`. To revert to four fans and backlight, run
+`bash tools/install_vision.sh --sign-mok --fans` and reboot.
 
 ### Options
 

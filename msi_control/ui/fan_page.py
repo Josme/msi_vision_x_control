@@ -31,6 +31,8 @@ from .widgets import (  # noqa: E402
 )
 
 if TYPE_CHECKING:  # pragma: no cover
+    from threading import Event
+
     from .window import ControlWindow
 
 
@@ -42,6 +44,7 @@ class FanPage(Gtk.Box):
         self._editing = False
         self._selected_channel: int | None = None
         self._curve_channel: int | None = None
+        self._pending_curve_enabled: dict[int, tuple[bool, Event]] = {}
         self._cards: dict[int, FanCard] = {}
         self._fan_signature: tuple | None = None
         self._temp_signature: tuple | None = None
@@ -85,7 +88,9 @@ class FanPage(Gtk.Box):
                 lambda: self._apply_preset("balanced"),
             )
         )
-        toolbar.append(gradient_button(t("应用"), self._apply))
+        self._apply_button = gradient_button(t("应用"), self._apply)
+        self._apply_button.set_sensitive(False)
+        toolbar.append(self._apply_button)
         root.append(toolbar)
 
         root.append(self._build_board())
@@ -106,6 +111,18 @@ class FanPage(Gtk.Box):
             t("BIOS 自动模式：程序只读取转速，不会写 PWM。"), "muted"
         )
         panel.append(self._mode_hint)
+
+        self._pump_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        self._pump_row.append(label(t("水泵满速接管"), "info-name"))
+        self._pump_row.append(spacer())
+        self._pump_status = label("", "muted")
+        self._pump_row.append(self._pump_status)
+        self._pump_switch = switch(False)
+        self._pump_switch.set_tooltip_text(t("开启保持 100%，关闭交还 BIOS"))
+        self._pump_switch.connect("notify::active", self._on_pump_switch)
+        self._pump_row.append(self._pump_switch)
+        self._pump_row.set_visible(False)
+        panel.append(self._pump_row)
 
         self._fan_box = Gtk.FlowBox()
         self._fan_box.set_selection_mode(Gtk.SelectionMode.NONE)
@@ -145,9 +162,11 @@ class FanPage(Gtk.Box):
         self._source_dropdown.connect("notify::selected", self._on_source_changed)
         controls.append(self._source_dropdown)
         controls.append(spacer())
-        self._curve_switch = switch(True)
+        self._curve_switch = switch(False)
+        self._curve_switch.set_sensitive(False)
         self._curve_switch.connect("notify::active", self._on_curve_switch)
-        controls.append(label(t("启用此风扇曲线"), "muted"))
+        self._curve_switch_label = label(t("启用此风扇曲线"), "muted")
+        controls.append(self._curve_switch_label)
         controls.append(self._curve_switch)
         panel.append(controls)
 
@@ -222,10 +241,13 @@ class FanPage(Gtk.Box):
         self._bios_mode.set_active(
             not bool(state.enabled and self.host.cfg.fan_control_enabled)
         )
+        pump = state.fan_map.get(2)
         if state.enabled and self.host.cfg.fan_control_enabled:
             self._mode_hint.set_text(
                 t("跟随 MSI Center 模式：已接管 PWM，退出程序时恢复 BIOS 自动。")
             )
+        elif pump and pump.pump_mode_writable and pump.enable == 1:
+            self._mode_hint.set_text(t("风扇由 BIOS 控制，水泵单独满速运行。"))
         elif state.control_reason:
             self._mode_hint.set_text(state.control_reason)
         elif state.writable:
@@ -237,6 +259,7 @@ class FanPage(Gtk.Box):
                 t("当前没有可写的风扇通道，只能查看转速；请检查权限或驱动。")
             )
 
+        self._sync_pump(state)
         self._sync_fans(state)
         self._sync_temps(state)
         self._sync_curve(state)
@@ -249,6 +272,30 @@ class FanPage(Gtk.Box):
             )
         else:
             self._gpu_fan_label.set_text(t("未检测到 GPU 风扇"))
+
+    def _sync_pump(self, state) -> None:
+        pump = state.fan_map.get(2)
+        visible = bool(pump and pump.pump_mode_writable)
+        self._pump_row.set_visible(visible)
+        if not visible:
+            return
+        manual = pump.enable == 1
+        self._syncing = True
+        try:
+            self._pump_switch.set_active(manual)
+            self._pump_switch.set_sensitive(manual or pump.pump_full_speed)
+        finally:
+            self._syncing = False
+        mode = t("满速") if manual else t("BIOS 自动")
+        if not pump.pump_full_speed:
+            mode = t("水泵回读异常")
+        self._pump_status.set_text(f"{mode} · {pump.rpm or '--'} RPM")
+
+    def _on_pump_switch(self, widget, _pspec) -> None:
+        if self._syncing:
+            return
+        widget.set_sensitive(False)
+        self.host.fans.set_pump_full(widget.get_active())
 
     def _sync_fans(self, state) -> None:
         signature = tuple(
@@ -297,7 +344,15 @@ class FanPage(Gtk.Box):
         channel = self._selected_channel
         fan = state.fan_map.get(channel)
         writable = bool(fan and fan.writable)
+        self._apply_button.set_sensitive(writable)
+        self._curve_switch.set_visible(writable)
         self._curve_switch.set_sensitive(writable)
+        if writable:
+            self._curve_switch_label.set_text(t("启用此风扇曲线"))
+        elif fan and fan.pump_mode_writable:
+            self._curve_switch_label.set_text(t("水泵仅支持满速接管或 BIOS 自动模式"))
+        else:
+            self._curve_switch_label.set_text(t("只读"))
         self._source_dropdown.set_sensitive(writable)
         self._curve.set_sensitive(writable)
         if channel is None:
@@ -324,7 +379,13 @@ class FanPage(Gtk.Box):
         try:
             if self._source_dropdown.get_selected() != index:
                 self._source_dropdown.set_selected(index)
-            enabled = writable and self.host.cfg.fan_curve_enabled.get(str(channel), True)
+            pending = self._pending_curve_enabled.get(channel)
+            if pending and not pending[1].is_set():
+                enabled = pending[0]
+            else:
+                self._pending_curve_enabled.pop(channel, None)
+                enabled = self.host.cfg.fan_curve_enabled.get(str(channel), True)
+            enabled = writable and enabled
             if self._curve_switch.get_active() != enabled:
                 self._curve_switch.set_active(enabled)
         finally:
@@ -386,11 +447,12 @@ class FanPage(Gtk.Box):
         self.host.fans.set_source(self._selected_channel, key)
 
     def _on_curve_switch(self, widget, _pspec) -> None:
-        if self._syncing or self._selected_channel is None:
+        channel = self._selected_channel
+        if self._syncing or channel is None or not widget.is_sensitive():
             return
-        self.host.fans.set_fan_curve_enabled(
-            self._selected_channel, widget.get_active()
-        )
+        enabled = widget.get_active()
+        applied = self.host.fans.set_fan_curve_enabled(channel, enabled)
+        self._pending_curve_enabled[channel] = (enabled, applied)
 
     def _enable_control(self) -> None:
         state = self.host.fans.state()
@@ -408,12 +470,13 @@ class FanPage(Gtk.Box):
 
     def _apply(self) -> None:
         channel = self._selected_channel
-        if channel is not None:
-            self.host.fans.set_curve(channel, self._curve.get_points())
-        self.host.fans.refresh()
+        if channel is None or not self._apply_button.get_sensitive():
+            return
+        self.host.fans.set_curve(channel, self._curve.get_points())
         self._status.set_text(t("已应用风扇设置"))
 
     def _on_profile_selected(self, index: int) -> None:
+        self._pending_curve_enabled.clear()
         self.host.fans.switch_profile(index + 1)
         self._profiles.set_active(index)
         GLib.timeout_add(450, self._reload_curve)

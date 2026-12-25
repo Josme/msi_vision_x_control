@@ -4,6 +4,7 @@
 用法：
 
     python3 tools/fan_probe.py                 # 列出主板风扇/温度/PWM
+    python3 tools/fan_probe.py --test-pump     # MS-B921 水泵满速接管 3 秒后恢复 BIOS
     python3 tools/fan_probe.py --test 14       # MS-B921 机箱风扇短暂提速并恢复自动模式
     python3 tools/fan_probe.py --set 1 60      # 通道 1 手动 60%
     python3 tools/fan_probe.py --auto 1        # 通道 1 还给 BIOS
@@ -39,6 +40,13 @@ def show_vision_diagnostics(device: Path) -> None:
         return
 
     print(f"\nMS-B921 风扇诊断（只读）: vision_fan_mask=0x{mask:04x}")
+    try:
+        pump = (params / "vision_pump").read_text().strip()
+    except FileNotFoundError:
+        pump = "未安装"
+    except OSError as exc:
+        pump = str(exc)
+    print(f"水泵探测: vision_pump={pump}")
     try:
         report = (device / "msi_vision_fan_diag").read_text().strip()
     except FileNotFoundError:
@@ -107,6 +115,24 @@ def check_case_fan(backend: HwmonBackend, channel: int) -> None:
         print(f"fan{channel}: 已确认恢复 BIOS 自动模式")
 
 
+def check_pump(backend: HwmonBackend) -> None:
+    try:
+        backend.set_pump_full(True)
+        print("水泵：已进入手动满速模式，保持 100%（3 秒）", flush=True)
+        time.sleep(3)
+        pump = backend.snapshot().fan_map.get(2)
+        if not pump or pump.enable != 1 or not pump.pump_full_speed:
+            raise FanError("水泵手动模式、占空比或转速回读异常")
+        print(f"水泵：回读 {pump.rpm} RPM，{pump.pwm}/255")
+    finally:
+        if backend.pump_owned:
+            try:
+                backend.set_pump_full(False)
+            except FanError as exc:
+                raise FanError(f"水泵恢复失败，请检查并重启：{exc}") from exc
+            print("水泵：已确认恢复 BIOS 自动模式")
+
+
 def show(backend: HwmonBackend) -> None:
     snapshot = backend.snapshot()
     print(f"控制器: {snapshot.chip or '-'}  {snapshot.path or '-'}")
@@ -120,6 +146,8 @@ def show(backend: HwmonBackend) -> None:
     print("\n风扇:")
     for fan in snapshot.fans:
         state = "可手动" if fan.writable else "只读"
+        if fan.pump_mode_writable:
+            state = "可切换满速/自动"
         mode = {0: "全速", 1: "手动", None: "未知"}.get(fan.enable, "自动")
         pwm = f"{fan.pwm:3d}/255" if fan.pwm is not None else "  -  "
         percent = f"{fan.percent}%" if fan.percent is not None else "-"
@@ -142,15 +170,21 @@ def main() -> int:
     parser.add_argument("--all-auto", action="store_true")
     parser.add_argument("--test", type=int, choices=(14, 15, 16),
                         help="MS-B921 单路机箱风扇短暂提速后恢复自动模式")
+    parser.add_argument("--test-pump", action="store_true",
+                        help="水泵满速接管 3 秒，验证后恢复 BIOS 自动模式")
     args = parser.parse_args()
-    if args.test is not None and (
+    if args.test_pump and args.test is not None:
+        parser.error("一次只能试转一个通道")
+    if (args.test_pump or args.test is not None) and (
         args.set or args.auto is not None or args.all_auto
     ):
-        parser.error("--test 不能与其他调速操作同时使用")
+        parser.error("试转不能与其他调速操作同时使用")
 
     backend = HwmonBackend(args.root)
     try:
         show(backend)
+        if args.test_pump:
+            check_pump(backend)
         if args.test is not None:
             check_case_fan(backend, args.test)
         if args.set:

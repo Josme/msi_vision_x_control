@@ -15,6 +15,8 @@ enum { EC_PAGE_REG, EC_INDEX_REG, EC_DATA_REG };
 struct nct6683_data {
     int kind, addr, customer_id, update_lock;
     u16 have_fan, have_pwm, have_fan_ctrl, have_curve;
+    u16 pwm_manual;
+    u8 pwm_cmd[16];
 };
 struct device { struct nct6683_data *data; };
 struct attribute { int unused; };
@@ -71,30 +73,38 @@ static void msleep(int delay)
 #define NCT6687DR_FAN_ENGINE_INVALID BIT(4)
 #define NCT6687DR_FAN_ENGINE_CHECK_DONE BIT(5)
 #define NCT6687DR_FAN_ENGINE_LOCK BIT(6)
+#define NCT6683_REG_PWM(channel) (0x160 + (channel))
+#define NCT6683_REG_FAN_RPM(channel) (0x140 + (channel) * 2)
 #define NCT6687DR_REG_CURVE_TEMP(channel, point) (0xb00 + (channel) * 24 + (point))
 #define NCT6687DR_REG_CURVE_OUT_HI(channel, point) (0xb07 + (channel) * 24 + (point) * 2)
 static unsigned int curve_reads;
 static u8 sample_engine = 0x64;
+static u16 pump_rpm = 3183;
+static u8 pump_duty = 255;
 static enum { PWM_CURVES, UNKNOWN_CURVES, MIXED_CURVES, RPM_CURVES } sample;
 static const u8 sample_temp[] = {45, 65, 75, 85, 95, 96, 97};
+static const u8 pump_temp[] = {35, 40, 70, 90, 100, 100, 100};
 static u16 sample_output[16][7] = {
     [0]  = {600, 1600, 1700, 2000, 3000, 3050, 3100},
+    [1]  = {5000, 5000, 5000, 5000, 5000, 5000, 5000},
     [13] = {600, 1000, 1050, 1100, 2000, 2050, 2100},
     [14] = {600, 1000, 1050, 1100, 1150, 1200, 1250},
     [15] = {600, 1600, 1700, 1750, 2000, 2050, 2100},
 };
 static u16 nct6687dr_curve_mode_reg(int channel)
 {
-    assert(channel == 0 || (channel >= 10 && channel < 16));
+    assert(channel == 0 || channel == 1 || (channel >= 10 && channel < 16));
     curve_reads |= BIT(channel);
-    return channel ? 0x240 + channel - 10 : 0xa08;
+    return channel < 8 ? 0xa08 + channel : 0x240 + channel - 10;
 }
 static u16 nct6683_read(struct nct6683_data *data, u16 reg)
 {
     assert(data->update_lock);
     if (reg == NCT6687DR_REG_FAN_ENGINE_STS)
         return sample == RPM_CURVES ? sample_engine : 0x60;
-    if (reg == 0xa08 || (reg >= 0x240 && reg <= 0x245)) {
+    if (reg == NCT6683_REG_PWM(1))
+        return pump_duty;
+    if (reg == 0xa08 || reg == 0xa09 || (reg >= 0x240 && reg <= 0x245)) {
         if (sample == RPM_CURVES)
             return 0xc0;
         if (sample == UNKNOWN_CURVES || reg == 0x240)
@@ -104,6 +114,8 @@ static u16 nct6683_read(struct nct6683_data *data, u16 reg)
         return 0x40;
     }
     assert(reg >= 0xb00 && (reg - 0xb00) % 24 < 7);
+    if (sample == RPM_CURVES && (reg - 0xb00) / 24 == 1)
+        return pump_temp[(reg - 0xb00) % 24];
     if (sample == RPM_CURVES)
         return sample_temp[(reg - 0xb00) % 24];
     if (sample == PWM_CURVES && (reg - 0xb00) / 24 == 14)
@@ -115,6 +127,10 @@ static u16 nct6683_read(struct nct6683_data *data, u16 reg)
 static u16 nct6683_read16(struct nct6683_data *data, u16 reg)
 {
     int channel = (reg - 0xb07) / 24;
+    if (reg == NCT6683_REG_FAN_RPM(1)) {
+        assert(data->update_lock);
+        return pump_rpm;
+    }
     assert(data->update_lock && reg >= 0xb07 && (reg - 0xb07) % 24 <= 12);
     if (sample == RPM_CURVES)
         return sample_output[channel][(reg - 0xb07) % 24 / 2];
@@ -123,6 +139,21 @@ static u16 nct6683_read16(struct nct6683_data *data, u16 reg)
     if (sample == PWM_CURVES || channel == 13)
         return 60 + (reg - 0xb07) % 24;
     return 300 + (reg - 0xb07) % 24;
+}
+static bool pump_manual, pump_reject;
+static int pump_transactions;
+static bool nct6683_pwm_manual(struct nct6683_data *data, int channel)
+{
+    assert(data->update_lock && channel == 1);
+    return pump_manual;
+}
+static int nct6683_fan_ctrl_update(struct nct6683_data *data, int channel,
+                                   bool manual, int cmd)
+{
+    assert(data->update_lock && channel == 1 && cmd == (manual ? 255 : -1));
+    pump_transactions++;
+    pump_manual = manual;
+    return manual && pump_reject ? -EIO : 0;
 }
 #include "../kernel/vision.h"
 
@@ -181,6 +212,68 @@ static void test_ms_b921_read_only(void)
     sample = PWM_CURVES;
 }
 
+static void test_ms_b921_pump(void)
+{
+    const struct nct6683_data initial = {
+        .kind = nct6687, .addr = 0xa24, .customer_id = 0x29e,
+        .have_fan = 0xe00f, .have_pwm = 0x0f,
+    };
+    struct nct6683_data data = initial;
+    struct device dev = {&data};
+    char buf[4096];
+    sample = RPM_CURVES;
+    sample_engine = 0x60;
+    vision_setup_fans(&data);
+    assert(vision_fan_mask == 0xe001);
+    assert(vision_pump_set_mode(&data, true) == -EOPNOTSUPP);
+    vision_pump = true;
+    data = initial;
+    vision_setup_fans(&data);
+    assert(vision_fan_mask == 0xe003 && data.have_fan_ctrl == 0xe003);
+    assert(!data.have_curve && !writes && !pump_transactions);
+    assert(!vision_pump_set_mode(&data, true));
+    assert(pump_manual && data.pwm_manual == BIT(1) && data.pwm_cmd[1] == 255);
+    pump_rpm = 3174;
+    assert(msi_vision_fan_diag_show(&dev, NULL, buf) > 0);
+    assert(strstr(buf, "fan2 probe=ok mode=0xc0 points=35:5000,40:5000,70:5000,"
+                       "90:5000,100:5000,100:5000,100:5000 now=ok\n"));
+    assert(vision_pump_set_mode(&data, true) == -EBUSY);
+    pump_rpm = 0;
+    assert(!vision_pump_set_mode(&data, false));
+    assert(!pump_manual && !data.pwm_manual && pump_transactions == 2);
+    assert(vision_pump_set_mode(&data, true) == -EBUSY);
+    pump_rpm = 3183;
+    pump_duty = 254;
+    assert(vision_pump_set_mode(&data, true) == -EBUSY);
+    assert(pump_transactions == 2);
+    pump_duty = 255;
+    pump_reject = true;
+    assert(vision_pump_set_mode(&data, true) == -EIO);
+    assert(!pump_manual && !data.pwm_manual && pump_transactions == 4);
+    pump_reject = false;
+    data = initial;
+    pump_rpm = 0;
+    vision_setup_fans(&data);
+    assert(vision_fan_mask == 0xe001);
+    pump_rpm = 3183;
+    data = initial;
+    pump_duty = 0;
+    vision_setup_fans(&data);
+    assert(vision_fan_mask == 0xe001);
+    pump_duty = 255;
+    data = initial;
+    sample_output[1][4] = 0xffff;
+    vision_setup_fans(&data);
+    assert(vision_fan_mask == 0xe001);
+    sample_output[1][4] = 5000;
+    data = initial;
+    sample_engine = 0x74;
+    vision_setup_fans(&data);
+    assert(!vision_fan_mask && !data.update_lock && !writes);
+    sample_engine = 0x64;
+    vision_pump = false;
+}
+
 static void test_ms_b921_speed_curves(void)
 {
     const struct nct6683_data initial = {
@@ -228,6 +321,7 @@ int main(void)
     char buf[8];
     test_fan_channels();
     test_ms_b921_read_only();
+    test_ms_b921_pump();
     test_ms_b921_speed_curves();
     assert(vision_probe(&data) && vision_customer_id == 0x20d);
     data.customer_id = 0x805;

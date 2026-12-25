@@ -922,7 +922,9 @@ class FanCard(Gtk.Box):
         self._name.set_text(localize_name(fan.label))
         self._rpm.set_text(str(fan.rpm) if fan.rpm else "--")
         percent = duty if duty is not None else fan.percent
-        if not fan.writable:
+        if fan.pump_mode_writable:
+            self._duty.set_text(f"{percent}%" if percent is not None else "--")
+        elif not fan.writable:
             self._duty.set_text(t("只读"))
         else:
             self._duty.set_text(

@@ -42,12 +42,25 @@ struct vision_fan_curve {
 
 static unsigned int vision_fan_mask;
 module_param(vision_fan_mask, uint, 0444);
+#if defined(MSI_VISION_PUMP) && MSI_VISION_PUMP
+static bool vision_pump = true;
+#else
+static bool vision_pump;
+#endif
+module_param(vision_pump, bool, 0444);
 static const char *vision_fan_rejection[NCT6683_NUM_REG_FAN];
+
+static bool vision_pump_channel(struct nct6683_data *data, int channel)
+{
+	return data->customer_id == 0x29e && channel == 1;
+}
 
 static u16 vision_fan_candidates(struct nct6683_data *data)
 {
-	return data->have_fan & (data->have_pwm | GENMASK(15, 10)) &
-	       NCT6687DR_FAN_CTRL_MASK & ~BIT(1);
+	u16 mask = data->have_fan & (data->have_pwm | GENMASK(15, 10)) &
+		   NCT6687DR_FAN_CTRL_MASK;
+
+	return vision_pump ? mask : mask & ~BIT(1);
 }
 
 static void vision_read_curve(struct nct6683_data *data, int channel,
@@ -66,17 +79,27 @@ static void vision_read_curve(struct nct6683_data *data, int channel,
 	}
 }
 
-static const char *vision_curve_error(const struct vision_fan_curve *curve, u16 engine)
+static const char *vision_curve_error(struct nct6683_data *data, int channel,
+				      const struct vision_fan_curve *curve, u16 engine)
 {
 	bool rpm = curve->mode == VISION_CURVE_MODE_RPM;
 	int point;
 
 	if (!rpm && curve->mode != NCT6687DR_CURVE_MODE_PWM)
 		return "mode";
-	if (rpm && (!(engine & NCT6687DR_FAN_ENGINE_LOCK) ||
-		    !(engine & NCT6687DR_FAN_ENGINE_CHECK_DONE) ||
-		    (engine & (NCT6687DR_FAN_ENGINE_PHASE | NCT6687DR_FAN_ENGINE_INVALID))))
+	if ((rpm || channel == 1) &&
+	    (!(engine & NCT6687DR_FAN_ENGINE_LOCK) ||
+	     !(engine & NCT6687DR_FAN_ENGINE_CHECK_DONE) ||
+	     (engine & (NCT6687DR_FAN_ENGINE_PHASE | NCT6687DR_FAN_ENGINE_INVALID))))
 		return "engine";
+	if (channel == 1) {
+		u16 speed = nct6683_read16(data, NCT6683_REG_FAN_RPM(channel));
+
+		if (speed < 2500 || speed > 4000)
+			return "pump-rpm";
+		if (nct6683_read(data, NCT6683_REG_PWM(channel)) != 255)
+			return "pump-duty";
+	}
 	for (point = 0; point < NCT6687DR_CURVE_POINTS; point++) {
 		u16 output = curve->output[point];
 
@@ -113,16 +136,58 @@ static void vision_setup_fans(struct nct6683_data *data)
 		if (!(candidates & BIT(channel)))
 			continue;
 		vision_read_curve(data, channel, &curve);
-		vision_fan_rejection[channel] = vision_curve_error(&curve, engine);
+		vision_fan_rejection[channel] = vision_curve_error(data, channel, &curve, engine);
 		if (vision_fan_rejection[channel])
 			continue;
 		data->have_fan_ctrl |= BIT(channel);
-		if (curve.mode == NCT6687DR_CURVE_MODE_PWM)
+		if (channel != 1 && curve.mode == NCT6687DR_CURVE_MODE_PWM)
 			data->have_curve |= BIT(channel);
 		data->have_pwm |= BIT(channel);
 	}
 	vision_fan_mask = data->have_fan_ctrl;
 	mutex_unlock(&data->update_lock);
+}
+
+static int vision_pump_set_mode(struct nct6683_data *data, bool manual)
+{
+	struct vision_fan_curve curve;
+	u16 engine;
+	int err = 0;
+
+	if (!vision_pump || !vision_pump_channel(data, 1) ||
+	    !(data->have_fan_ctrl & BIT(1)))
+		return -EOPNOTSUPP;
+
+	mutex_lock(&data->update_lock);
+	if (manual) {
+		vision_read_curve(data, 1, &curve);
+		engine = nct6683_read(data, NCT6687DR_REG_FAN_ENGINE_STS);
+		if (vision_curve_error(data, 1, &curve, engine) ||
+		    nct6683_pwm_manual(data, 1)) {
+			err = -EBUSY;
+			goto out;
+		}
+		data->pwm_cmd[1] = 255;
+		data->pwm_manual |= BIT(1);
+		err = nct6683_fan_ctrl_update(data, 1, true, 255);
+		if (!err && nct6683_pwm_manual(data, 1) &&
+		    nct6683_read(data, NCT6683_REG_PWM(1)) == 255)
+			goto out;
+		if (!err)
+			err = -EIO;
+	}
+	if (nct6683_pwm_manual(data, 1)) {
+		int restore = nct6683_fan_ctrl_update(data, 1, false, -1);
+
+		if (restore || nct6683_pwm_manual(data, 1)) {
+			err = restore ?: -EIO;
+			goto out;
+		}
+	}
+	data->pwm_manual &= ~BIT(1);
+out:
+	mutex_unlock(&data->update_lock);
+	return err;
 }
 
 static ssize_t msi_vision_fan_diag_show(struct device *dev,
@@ -147,7 +212,7 @@ static ssize_t msi_vision_fan_diag_show(struct device *dev,
 		if (!(candidates & BIT(channel)))
 			continue;
 		vision_read_curve(data, channel, &curve);
-		reason = vision_curve_error(&curve, engine);
+		reason = vision_curve_error(data, channel, &curve, engine);
 		len += sysfs_emit_at(buf, len, "fan%d probe=%s mode=0x%02x points=",
 				     channel + 1, vision_fan_rejection[channel] ?: "ok", curve.mode);
 		for (point = 0; point < NCT6687DR_CURVE_POINTS; point++)
